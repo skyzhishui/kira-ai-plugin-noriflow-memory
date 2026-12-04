@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.18.7 (2026-12-04)
+
+- 同步 nori 上游 #40：`recent_promote_threshold` 默认由 4 调为 3，默认 high 单次晋档、medium 需再次独立确认；配置装配兜底、schema 和文档同步，既有显式配置不覆盖。
+- PostgreSQL / SQLite 的画像待定栏排除整个 `recent` 类别，纳入非 recent 的 `pending_uncertain` / `replaced` 及 uncertain 的 `active` / `profiled`；保留 owner-only 隔离与时间优先排序，多账号先过滤、去重再取最多 5 条。
+- `memory_lookup` 保持原行为，待定、被替代及已失效 recent 均可查询；不改过期、锚定规则，不涉及数据迁移或历史归档。
+- 更新观测台文案「重要的事，她都记得」。补充默认配置关系、双后端 SQL、SQLite 晋档及类别/状态矩阵回归测试。
+
 ## v1.18.6 (2026-11-16)
 
 ### fix: persona 待定信息栏时间优先排序（同步 nori 上游 #36）
