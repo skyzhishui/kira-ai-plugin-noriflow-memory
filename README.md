@@ -19,6 +19,9 @@ WebUI 逻辑跑在两个后端上（双后端方案演进见本仓 `CHANGELOG.md
 - **用户画像**：为每位成员自动维护 8 维画像（基本信息 / 称呼偏好 /
   已知事实 / 喜好偏好 / 约定承诺 / 互动偏好 / 近期动态 / 待定信息，
   另附历史名变体的「其他名称」栏），群聊支持多人画像；
+  「待定信息」按发生时间倒序最多展示 5 条：纳入非 `recent` 的 `pending_uncertain` / `replaced`
+  簇及 `uncertain` 类别的 `active` / `profiled` 簇。`recent` 仍按日历过期，不进入待定栏；
+  `memory_lookup` 仍可查各类别中已失效、被替代或待定的事实簇。
 - **关系图谱**：从聊天中提取成员间关系（「A 的姐姐是 B」式陈述），话题
   涉及时自动在上下文带出相关人物关系（默认关，配置或维护页开启）；
 - **AI 记忆工具**：bot 可主动查证、写入、删除、更正、深查记忆
@@ -149,7 +152,7 @@ flowchart TD
 | score_start_high / score_start_medium | integer | 3 / 2 | high / medium 置信事实起步分（非负：负数会让迟滞带校验的单条证据加分失真；`promote_threshold` 必须大于 `demote_threshold`，装配期强制校验） |
 | score_cap / promote_threshold / demote_threshold | float | 10 / 6 / 2 | 分数封顶 / 进画像阈值 / 降级迟滞下界（迟滞带 = promote − demote 不得小于单条证据最大加分 `max(score_start_high, score_start_medium)`，否则降档簇一条证据即可回档、画像反复翻转；promote 不得大于 score_cap（相等允许），否则晋升静默停摆；均由 `model_validator` 装配期强制校验，非法组合保存即被拒） |
 | decay_factor / decay_interval_days | float / integer | 0.9 / 14 | 每周期衰减系数与周期天数（interval 兼缺席冻结窗口粒度；pending 死亡窗口由 pending_dead_days 独立控制） |
-| recent_expire_days / recent_promote_threshold | integer / float | 30 / 4 | 近期维度过期天数与进画像阈值 |
+| recent_expire_days / recent_promote_threshold | integer / float | 30 / 3 | 近期维度过期天数与进画像阈值。默认 high 单次晋档、medium 需再次独立确认的前提为 `score_start_medium < recent_promote_threshold <= score_start_high`；显式设置阈值不高于 medium 起步分时，medium 也会首次晋档。 |
 | naming_promote_threshold | float | 派生 | 称呼偏好维度进画像阈值（留空从 score_start_high 派生，缺省刻度即 3.0：本人明确称呼要求单次晋档；显式设置不得大于 score_cap） |
 | naming_prompt_enabled | bool | true | 编码提示词附加称呼偏好判定节（关闭后退回基础规则） |
 | commitment_expire_days | integer | 60 | 约定维度过期天数：最近一次被确认后超此天数无新证据，降待定出画像（簇体保留可复活；持续被提起的约定自动续期） |

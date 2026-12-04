@@ -482,6 +482,19 @@ class TestConfigBuilder(unittest.TestCase):
             max(cfg.score_start_high, cfg.score_start_medium),
         )
 
+    def test_recent_promotion_default_and_overrides(self):
+        config_cls = load_modules("config")[0].LocalMemoryConfig
+        schema = json.loads((PLUGIN_DIR / "schema.json").read_text(encoding="utf-8"))
+        self.assertEqual(schema["recent_promote_threshold"]["default"], 3.0)
+        for cfg in (config_cls(), mod._build_config({})):
+            self.assertEqual(cfg.recent_promote_threshold, 3.0)
+            self.assertEqual(cfg.recent_expire_days, 30)
+            self.assertLess(cfg.score_start_medium, cfg.recent_promote_threshold)
+            self.assertLessEqual(cfg.recent_promote_threshold, cfg.score_start_high)
+        for threshold in (2.0, 4.0):
+            cfg = mod._build_config({"recent_promote_threshold": threshold})
+            self.assertEqual(cfg.recent_promote_threshold, threshold)
+
     def test_12_garbage_falls_back(self):
         cfg = mod._build_config({"pool_min": "abc", "recall_top_k": None, "decay_factor": "x"})
         self.assertEqual(cfg.pool_min, 2)
@@ -853,7 +866,7 @@ class TestHysteresisBandValidation(unittest.TestCase):
         self.assertEqual(cfg.score_cap, 10.0)
         self.assertEqual(cfg.promote_threshold, 6.0)
         self.assertEqual(cfg.demote_threshold, 2.0)
-        self.assertEqual(cfg.recent_promote_threshold, 4.0)
+        self.assertEqual(cfg.recent_promote_threshold, 3.0)
         self.assertEqual(cfg.recall_top_k, 7)
 
 
@@ -1471,6 +1484,12 @@ class TestPersonaService(unittest.TestCase):
             # (plain existence would not catch key swaps); "occurred_at
             # DESC" also matches the m.-prefixed multi form.
             tail = sqls[2][sqls[2].index("ORDER BY"):]
+            self.assertRegex(
+                " ".join(sqls[2].split()),
+                r"WHERE platform = \$1 AND user_id = \$2 AND category <> 'recent' AND \( ?"
+                r"status IN \('pending_uncertain', 'replaced'\) "
+                r"OR \(category = 'uncertain' AND status IN \('active', 'profiled'\)\) ?\)",
+            )
             self.assertLess(
                 tail.index("occurred_at DESC"), tail.index("score DESC")
             )
@@ -1487,8 +1506,21 @@ class TestPersonaService(unittest.TestCase):
             multi_uncertain = [
                 s[1] for s in pool.conn.sqls if s[0] == "fetch"
             ][-1]
-            self.assertIn("pending_uncertain", multi_uncertain)
-            tail = multi_uncertain[multi_uncertain.index("ORDER BY"):]
+            self.assertIn(
+                "AND ( m.status IN ('pending_uncertain', 'replaced') "
+                "OR (m.category = 'uncertain' AND m.status IN ('active', 'profiled')) )",
+                " ".join(multi_uncertain.split()),
+            )
+            if cls is mod.MemoryDatabase:
+                self.assertIn(
+                    "ON m.platform = k.platform AND m.user_id = k.user_id WHERE m.category <> 'recent'",
+                    " ".join(multi_uncertain.split()),
+                )
+                self.assertLess(
+                    multi_uncertain.index("DISTINCT ON (m.canonical_statement)"),
+                    multi_uncertain.index("LIMIT $3"),
+                )
+            tail = multi_uncertain[multi_uncertain.rindex("ORDER BY"):]
             self.assertLess(
                 tail.index("occurred_at DESC"), tail.index("score DESC")
             )
@@ -3608,10 +3640,13 @@ class TestPluginTools(unittest.TestCase):
              "category": "preference", "evidence_count": 2},
             {"id": 12, "platform": "qq", "user_id": "9900000002",
              "status": "dead", "canonical_statement": "失效簇",
-             "category": "preference", "evidence_count": 1},
+             "category": "recent", "evidence_count": 1},
             {"id": 13, "platform": "qq", "user_id": "9900000002",
              "status": "pending_uncertain",
-             "canonical_statement": "待定簇", "category": "preference",
+             "canonical_statement": "待定簇", "category": "recent",
+             "evidence_count": 1},
+            {"id": 14, "platform": "qq", "user_id": "9900000002",
+             "status": "replaced", "canonical_statement": "已替代簇", "category": "recent",
              "evidence_count": 1},
         ]
         out = asyncio.run(
@@ -3619,6 +3654,7 @@ class TestPluginTools(unittest.TestCase):
         )
         self.assertIn("[簇12][已失效]", out)
         self.assertIn("[簇13][待定]", out)
+        self.assertIn("[簇14][已替代]", out)
         # Ownership labeling: consumed rows must carry the owner uid
         # (prevents fact subject drift)
         self.assertIn("（9900000002）", out)

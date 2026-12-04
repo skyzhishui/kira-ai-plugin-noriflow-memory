@@ -275,8 +275,8 @@
   "recent_promote_threshold": {
     "type": "float",
     "name": "近期进画像阈值",
-    "default": 4.0,
-    "hint": "recent 动态分数达到该值进入画像。"
+    "default": 3.0,
+    "hint": "recent 动态分数达到该值进入画像。默认 high 单次晋档、medium 需再次独立确认的前提为 score_start_medium < 本值 <= score_start_high；本值不高于 medium 起步分时，medium 也会首次晋档。显式配置可覆盖默认策略。"
   },
   "naming_promote_threshold": {
     "type": "float",
