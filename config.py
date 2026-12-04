@@ -138,7 +138,12 @@ class LocalMemoryConfig(BaseModel):
     decay_factor: float = Field(default=0.9, gt=0, le=1, description="每衰减周期分数系数")
     decay_interval_days: int = Field(default=14, ge=1, description="衰减周期（天），兼缺席冻结窗口粒度")
     recent_expire_days: int = Field(default=30, ge=1, description="recent 维度过期天数")
-    recent_promote_threshold: float = Field(default=4.0, description="recent 维度进画像阈值")
+    recent_promote_threshold: float = Field(
+        default=3.0,
+        description="recent 维度进画像阈值。默认 high 单次晋档、medium 需再次独立确认的前提为 "
+        "score_start_medium < 本值 <= score_start_high；本值不高于 medium 起步分时，"
+        "medium 也会首次晋档。显式配置可覆盖默认策略。",
+    )
     naming_promote_threshold: Optional[float] = Field(
         default=None,
         gt=0,

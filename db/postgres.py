@@ -2845,9 +2845,8 @@ class MemoryDatabase(MemoryBackend):
     async def fetch_uncertain_statements(
         self, platform: str, user_id: str, limit: int
     ) -> list[tuple[str, object]]:
-        """Uncertain-info section source: pending_uncertain and replaced
-        (halved-score) clusters, with occurred_at (NOT NULL column) for
-        the time label.
+        """Uncertain-info source: non-recent pending_uncertain/replaced
+        and uncertain active/profiled clusters, with occurred_at for the time label.
 
         Ownership matching is owner-only (same as the profile sections;
         related ids do not join injection).
@@ -2874,7 +2873,11 @@ class MemoryDatabase(MemoryBackend):
                 FROM memory_fact_cluster
                 WHERE platform = $1
                   AND user_id = $2
-                  AND status IN ('pending_uncertain', 'replaced')
+                  AND category <> 'recent'
+                  AND (
+                      status IN ('pending_uncertain', 'replaced')
+                      OR (category = 'uncertain' AND status IN ('active', 'profiled'))
+                  )
                 ORDER BY occurred_at DESC, score DESC, updated_at DESC, id ASC
                 LIMIT $3
                 """,
@@ -2973,12 +2976,9 @@ class MemoryDatabase(MemoryBackend):
     async def fetch_uncertain_statements_multi(
         self, platforms: list[str], user_ids: list[str], limit: int
     ) -> list[tuple[str, object]]:
-        """Uncertain-info rows with multi-account keys merged (ordering/
-        dedup/ownership semantics identical to the single-key version);
-        dedup prefers non-null occurred_at across same-text entries.
-        Rows arrive time-first (occurred_at DESC), so the first occurrence
-        of a same-text entry is its newest row — Python-side dedup keeps
-        it without re-sorting (synced with nori upstream #36).
+        """Uncertain-info rows for paired owner keys, filtered as in the
+        single-key version. Keep the newest eligible same-text row before
+        applying the time-first limit.
 
         Args:
             platforms: platform tag array (paired 1:1 with user_ids).
@@ -2993,24 +2993,30 @@ class MemoryDatabase(MemoryBackend):
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
                 """
-                SELECT m.canonical_statement, m.occurred_at
-                FROM memory_fact_cluster m
-                JOIN unnest($1::text[], $2::text[]) AS k(platform, user_id)
-                  ON m.platform = k.platform
-                 AND m.user_id = k.user_id
-                WHERE m.status IN ('pending_uncertain', 'replaced')
-                ORDER BY m.occurred_at DESC, m.score DESC, m.updated_at DESC,
-                         m.id ASC
+                SELECT canonical_statement, occurred_at
+                FROM (
+                    SELECT DISTINCT ON (m.canonical_statement)
+                           m.canonical_statement, m.occurred_at, m.score, m.updated_at, m.id
+                    FROM memory_fact_cluster m
+                    JOIN unnest($1::text[], $2::text[]) AS k(platform, user_id)
+                      ON m.platform = k.platform
+                     AND m.user_id = k.user_id
+                    WHERE m.category <> 'recent'
+                      AND (
+                          m.status IN ('pending_uncertain', 'replaced')
+                          OR (m.category = 'uncertain' AND m.status IN ('active', 'profiled'))
+                      )
+                    ORDER BY m.canonical_statement, m.occurred_at DESC,
+                             m.score DESC, m.updated_at DESC, m.id ASC
+                ) dedup
+                ORDER BY occurred_at DESC, score DESC, updated_at DESC, id ASC
                 LIMIT $3
                 """,
                 platforms,
                 user_ids,
                 limit,
             )
-        statements: list[tuple[str, object]] = []
-        for r in rows:
-            _dedupe_keep_time(statements, r["canonical_statement"], r["occurred_at"])
-        return statements
+        return [(r["canonical_statement"], r["occurred_at"]) for r in rows]
 
     async def fetch_latest_display_name_multi(
         self, platforms: list[str], user_ids: list[str]

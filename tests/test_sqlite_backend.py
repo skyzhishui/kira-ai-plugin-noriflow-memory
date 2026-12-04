@@ -20,6 +20,7 @@ import asyncio
 import importlib.util
 import json
 import logging
+import struct
 import sys
 import tempfile
 import time
@@ -97,7 +98,124 @@ def _vec(*values: float) -> list[float]:
 # ---------------------------------------------------------------------------
 
 
+async def check_recent_persona_regressions() -> None:
+    config_mod = _load("config")
+    db_pkg = _load("db")
+    with tempfile.TemporaryDirectory(prefix="noriflow_recent_persona_") as tmp:
+        cfg = config_mod.LocalMemoryConfig(
+            storage_backend="sqlite", sqlite_path=str(Path(tmp) / "memory.sqlite3"),
+            embedding_dims=4,
+        )
+        db = db_pkg.SQLiteMemoryDatabase(cfg)
+        await db.connect()
+        try:
+            await db.apply_migrations(PLUGIN_DIR / "migrations_sqlite")
+            await _check_recent_promotion(db, cfg)
+            await _check_pending_persona_matrix(db)
+        finally:
+            await db.close()
+
+
+async def _check_recent_promotion(db, cfg) -> None:
+    now = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    thresholds = dict(
+        promote_threshold=cfg.promote_threshold,
+        naming_promote_threshold=cfg.naming_promote_threshold,
+        recent_promote_threshold=cfg.recent_promote_threshold,
+    )
+
+    async def apply(confidence, evidence, statement, *, cluster_id=None):
+        fact_id = await db.upsert_persona_fact_raw_for_apply(
+            document_id=evidence, platform="qq", user_id="promotion-owner",
+            category="recent", statement=statement, confidence=confidence,
+            evidence_key=evidence, session_id=evidence.split("|")[0], group_id="",
+            related_user_ids=[], display_name="", occurred_at=now, embedding=None,
+        )
+        return await db.apply_fact_merge(
+            action="create" if cluster_id is None else "merge", fact_id=fact_id,
+            cluster_id=cluster_id, evidence_key=evidence, occurred_at=now,
+            start_score=cfg.score_start_high if confidence == "high" else cfg.score_start_medium,
+            score_cap=cfg.score_cap, **thresholds,
+        )
+
+    async def recent_profile():
+        return (await db.fetch_profile_sections("qq", "promotion-owner", 5)).get("recent", [])
+
+    high = await apply("high", "session-1|2026-10-01", "high event")
+    assert (high["score"], high["status"]) == (3, "profiled")
+    assert await recent_profile() == [("high event", now)]
+
+    medium = await apply("medium", "session-2|2026-10-01", "medium event")
+    assert (medium["score"], medium["status"]) == (2, "active")
+    assert await db.promote_pass(**thresholds) == 0
+    assert await recent_profile() == [("high event", now)]
+
+    reaffirmed = await apply(
+        "medium", "session-3|2026-10-01", "medium event", cluster_id=medium["cluster_id"],
+    )
+    assert reaffirmed["score"] == 4
+    assert await db.promote_pass(**thresholds) == 1
+    assert set(await recent_profile()) == {("high event", now), ("medium event", now)}
+
+
+async def _check_pending_persona_matrix(db) -> None:
+    now = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    statuses = ("active", "profiled", "pending_uncertain", "replaced", "dead")
+    ordinary = (False, False, True, True, False)
+    matrix = dict.fromkeys(("identity", "naming", "stable", "preference", "commitment", "interaction"), ordinary)
+    matrix.update(recent=(False,) * 5, uncertain=(True, True, True, True, False))
+    expected = []
+    vec = [1.0, 0.0, 0.0, 0.0]
+
+    async with db.pool.acquire() as conn:
+        async def seed(category, status, text, occurred, *, platform="qq", uid="owner", related=()):
+            await conn.execute(
+                "INSERT INTO memory_fact_cluster (platform, user_id, category, status, "
+                "canonical_statement, occurred_at, score, related_user_ids, embedding) "
+                "VALUES ($1, $2, $3, $4, $5, $6, 2, $7, $8)",
+                platform, uid, category, status, text,
+                occurred.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), json.dumps(related), struct.pack("<4f", *vec),
+            )
+
+        occurred = now
+        for category, visible in matrix.items():
+            for status, pending in zip(statuses, visible):
+                text = f"{category}:{status}"
+                await seed(category, status, text, occurred)
+                if pending:
+                    expected.append((text, occurred))
+                occurred -= timedelta(hours=1)
+
+        newer = now + timedelta(days=1)
+        for platform, uid in (("qq", "other"), ("web", "owner"), ("qq", "linked")):
+            await seed("uncertain", "active", f"foreign:{platform}:{uid}", newer,
+                       platform=platform, uid=uid, related=("owner",))
+
+        # Two newest eligible texts also have older eligible copies inside the
+        # raw top five; an even newer recent copy must not mask either winner.
+        winners = [(text, newer - timedelta(hours=i)) for i, (text, _) in enumerate(expected[:2])]
+        for text, occurred in winners:
+            await seed("uncertain", "profiled", text, occurred, platform="web", uid="linked")
+        await seed("recent", "replaced", expected[0][0], newer + timedelta(days=1),
+                   platform="web", uid="linked")
+
+    assert await db.fetch_uncertain_statements("qq", "owner", 40) == expected
+    assert await db.fetch_uncertain_statements("qq", "owner", 5) == expected[:5]
+    owners = (["qq", "web"], ["owner", "linked"])
+    merged = winners + expected[2:]
+    assert await db.fetch_uncertain_statements_multi(*owners, 40) == merged
+    assert await db.fetch_uncertain_statements_multi(*owners, 5) == merged[:5]
+
+    inactive = await db.search_fact_clusters(
+        query_vec=vec, limit=40, platform="qq", user_ids=["owner"], only_inactive=True,
+    )
+    assert {row["status"] for row in inactive if row["category"] == "recent"} == {
+        "pending_uncertain", "replaced", "dead",
+    }
+
+
 async def main_async() -> None:
+    await check_recent_persona_regressions()
     config_mod = _load("config")
     _load("alias_store")
     _load("entity_edge")
