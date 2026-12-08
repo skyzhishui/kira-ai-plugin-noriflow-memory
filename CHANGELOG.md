@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.18.8 (2026-12-08)
+
+### feat: 读侧 rerank sigmoid 改为可选（新增 `rerank_sigmoid_enabled`，默认关闭）
+
+- 宿主 SiliconFlow/Bailian 的 rerank 返回 `relevance_score`（0~1，非 raw logits）；默认原样透传，关闭时阈值刻度不变（`recall_relevance_threshold` 仍可配到 1.0）。
+- 开启后对每个返回分数做 sigmoid，便于沿用旧 logit 口径阈值；若后端本就返回 0~1，归一化后可达区间仅 0.5~0.731（阈值 ≤0.5 等于不过滤、>0.731 过滤全部），旧 logit 阈值按 `sigmoid(v)` 换算（0.1→0.525、0.3→0.574）。
+- 未返回候选哨兵：关闭时保持 `-1.0`，开启时用 `0.0`；`_invoke_rerank` 新增有限性校验（NaN/inf/索引越界/重复按失败 fail-open）。
+
+### fix: 读侧网络预算冷却状态机与可观测性
+
+- 新增 `EmbeddingService.embed_query`：上游不可达原样抛出（供 kernel 进入冷却），其余失败仍返回 None；写链路 `embed_one`/`embed_batch` 维持 fail-open 不变。`KiraEmbeddingClient.embed` 显式判空（宿主返回 `[]` 抛 RuntimeError 而非 IndexError）。
+- 修复 streak 漏复位导致的假冷却：成功、`query_vec is None`、非网络异常、rerank 成功/非网络降级等所有非超时退出路径都归零对应 streak，只有连续超时才累加。
+- `recall_network_cooldown_seconds=0` 时不再写 deadline、不打冷却日志、不进入冷却分支。
+- 冷却跳过 / embed 超时 / embed 异常三条早退路径补写 recall_log（`candidates=0` + 可选 `skipped` 字段：`embed_cooldown`/`embed_timeout`/`embed_error`），与既有出口一致。
+- 空 rerank 返回降噪为 info（不带 traceback）；真正的客户端异常保留 `exc_info=True`。
+- `_TRANSPORT_EXCS` 收窄为连接/读写/超时类，排除纯解析错误（`httpx.DecodingError` 不再误冷却）；`_TIMEOUT_EXCS` 改用 `asyncio.TimeoutError`；`_cooldown_warned` 更名 `_embed_cooldown_warned`。
+- 文档统一：阈值作用对象（含混合检索 RRF 降级序不套用）、冷却触发条件（超时连续 2 次/显式不可达立即）、429 短窗口（≤10s）、冷却为进程级全局、部分返回哨兵行会被阈值过滤。
+- `requirements-dev.txt` 补 `httpx`（CI 逐文件直跑测试需要；运行时由 KiraAI 核心提供）。
+
 ## v1.18.7 (2026-12-04)
 
 - 同步 nori 上游 #40：`recent_promote_threshold` 默认由 4 调为 3，默认 high 单次晋档、medium 需再次独立确认；配置装配兜底、schema 和文档同步，既有显式配置不覆盖。

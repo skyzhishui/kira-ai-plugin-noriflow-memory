@@ -161,7 +161,7 @@ flowchart TD
 | pending_dead_days | integer | 90 | 待定事实死亡窗口（天）：降级/过期后无新证据超此天数才判 dead，与衰减周期解耦 |
 | anchor_profile_size | integer | 5 | 画像锚定条数：每维度注入排序前 N 条豁免衰减与降级，被顶替掉出才恢复自然衰减（0=禁用） |
 | recall_top_k | integer | 5 | 召回条数上限 |
-| recall_relevance_threshold | float | 0 | 召回相关度阈值（0 不过滤） |
+| recall_relevance_threshold | float | 0 | 召回相关度阈值：作用于 rerank 分数或退化路径 cosine 相似度（0~1，0 不过滤）。宿主 SiliconFlow/Bailian 返回 0~1 relevance_score，默认原样透传；开启 rerank_sigmoid_enabled 且后端返回 0~1 时可达区间仅 0.5~0.731（阈值 ≤0.5 等于不过滤、>0.731 过滤全部），旧 logit 阈值按 sigmoid(v) 换算（0.1→0.525、0.3→0.574）。混合检索降级序的 RRF 相对分不套用本阈值 |
 | recall_max_tokens | integer | 2048 | 注入 token 预算（字符近似） |
 | recall_time_decay_enabled | bool | false | 召回时间衰减：score × 2^(-年龄/半衰期) 后重排（只改排序不过滤） |
 | recall_time_decay_half_life_days | float | 90 | 时间衰减半衰期（天），越小越偏好近期 |
@@ -204,6 +204,10 @@ flowchart TD
 | topic_blacklist | list | 空 | 话题黑名单（命中关键词的记忆不注入） |
 | rerank_enabled | bool | true | 启用重排序（需 default_rerank） |
 | rerank_candidates | integer | 50 | 进入重排序的候选数 |
+| rerank_sigmoid_enabled | bool | false | rerank 分数 sigmoid 归一化开关：默认关闭、分数原样透传（宿主 SiliconFlow/Bailian 返回 0~1 relevance_score）；开启后对每个分数做 sigmoid，便于沿用旧 logit 口径阈值，但若后端本就返回 0~1 则可达区间压缩为 0.5~0.731 |
+| recall_embed_timeout_ms | integer | 2000 | 读侧 query 向量化硬超时（毫秒，仅召回；超时放弃本轮，连续 2 次进入冷却） |
+| recall_rerank_timeout_ms | integer | 3000 | 读侧重排硬超时（毫秒，超时退化纯向量序，连续 2 次进入冷却） |
+| recall_network_cooldown_seconds | float | 60 | 读侧网络冷却窗口（秒）：embedding/rerank 超时连续 2 次或显式上游不可达（连接/5xx/429）立即触发，冷却期间直接跳过对应调用；429 用更短窗口（≤10s）。冷却为进程级全局（一个会话触发后所有会话同时跳过）；0=关闭；普通 4xx/500 不冷却 |
 | failure_threshold | integer | 5 | DB 熔断阈值 |
 | recovery_seconds | float | 60 | 熔断恢复时间 |
 | tool_scope_locked | bool | true | 工具作用域锁定：memory_search/write 忽略 AI 显式传入的 session_id/user_id（write 另含 platform），钉死为触发会话/触发者；memory_remove 无作用域入参，删除限定触发作用域（无法推导时拒绝）；memory_profile/lookup/correct 与指名检索（search 的 name）恒钉死触发者、不受本开关影响；关闭 = 显式参数生效（群聊白名单内可跨用户操作，慎关） |

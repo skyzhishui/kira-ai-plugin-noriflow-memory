@@ -89,7 +89,7 @@ from .entity_edge import (
 )
 from .memory_encoder import MemoryEncoder
 from .recall_log import RecallLogWriter
-from .vector_ops import EmbeddingService
+from .vector_ops import EmbeddingService, cooldown_seconds_for, is_upstream_unreachable
 
 logger = get_logger("noriflow_memory.kernel", "cyan")
 
@@ -116,6 +116,36 @@ class MemoryDBUnavailable(RuntimeError):
 
 # Valid scope values
 _VALID_SCOPES = frozenset({"session", "user", "user_session"})
+
+# Read-side network budget: a single timeout only degrades the current round,
+# two consecutive timeouts enter global cooling (see the search cooldown path)
+_TIMEOUT_STREAK_TRIP = 2
+
+
+def _sigmoid(x: float) -> float:
+    """Numerically stable sigmoid: logit -> (0, 1), opt-in only.
+
+    The host rerank backends (SiliconFlow / Bailian) return ``relevance_score``
+    already in 0~1, not raw logits. This mapping is applied only when
+    ``rerank_sigmoid_enabled`` is on: it is monotonic (preserves the rerank
+    order) and invertible (``logit = log(p / (1 - p))``), and lets an absolute
+    threshold keep the legacy logit scale. Caveat: sigmoid of a 0~1 input is
+    confined to 0.5~0.731, so a threshold <= 0.5 filters nothing and > 0.731
+    filters everything; convert legacy logit thresholds via ``sigmoid(v)``
+    (e.g. 0.1 -> 0.525, 0.3 -> 0.574).
+
+    Two branches avoid ``exp`` overflow: x>=0 uses 1/(1+exp(-x)) (exp(-x)<=1),
+    x<0 uses exp(x)/(1+exp(x)) (exp(x)<=1).
+    """
+    if x >= 0:
+        return 1.0 / (1.0 + math.exp(-x))
+    ex = math.exp(x)
+    return ex / (1.0 + ex)
+
+
+class _EmptyRerankResult(ValueError):
+    """Rerank returned an empty list: treat as a failure (fail-open), but log
+    it quietly (no traceback) since it carries no diagnostic information."""
 
 
 @dataclass
@@ -312,6 +342,15 @@ class LocalMemoryKernel:
         self.encoder = encoder
         self.bot_nickname = bot_nickname
         self.rerank_client = rerank_client
+        # Read-side network budget (hard timeout + cooldown): streak counters
+        # and monotonic cooldown deadlines (0=no cooldown) live on the
+        # instance so they persist across recall rounds.
+        self._embed_timeout_streak: int = 0
+        self._rerank_timeout_streak: int = 0
+        self._embed_down_until: float = 0.0
+        self._rerank_down_until: float = 0.0
+        self._embed_cooldown_warned: bool = False
+        self._rerank_cooldown_warned: bool = False
         self._history_window_provider = history_window_provider
         self._host_tz_provider = host_tz_provider
         self._recall_log = recall_log
@@ -1264,11 +1303,44 @@ class LocalMemoryKernel:
         if not query.strip():
             return []
 
+        # Read-side network cooldown: a previous-round embedding timeout /
+        # upstream failure skips recall outright inside the window -- retrying
+        # an unavailable upstream is pure cost and would drag the injection
+        # path. The write-side retain/backfill is not affected.
+        now_m = time.monotonic()
+        if now_m < self._embed_down_until:
+            remaining = self._embed_down_until - now_m
+            if not self._embed_cooldown_warned:
+                self._embed_cooldown_warned = True
+                logger.warning(
+                    "召回跳过：嵌入上游冷却中（剩余 %.1fs）——本窗口内后续跳过降为 debug session=%s",
+                    remaining, session_id,
+                )
+            else:
+                logger.debug(
+                    "recall 跳过：embedding 冷却中（剩余 %.1fs）session=%s",
+                    remaining, session_id,
+                )
+            self._log_search(
+                session_id=session_id, query=query, scope=scope, top_k=top_k,
+                candidates_n=0, exclude_batches=0, expansion_n=0,
+                threshold_dropped=0, dedup_dropped=0, rows=[],
+                skipped="embed_cooldown",
+            )
+            return []
+        # Window expired: reset so the next cooldown can warn once again
+        self._embed_cooldown_warned = False
+
         # Query vectorization is an HTTP call (the bulk of retrieval
         # latency); the expansion keys / recent-range exclusion boundary
         # are computed in parallel during its flight (one index query + one
-        # host config read)
-        embed_task = asyncio.create_task(self.embedding_service.embed_one(query))
+        # host config read). getattr keeps old test stubs (embed_one only)
+        # working while production uses the read-side embed_query, whose
+        # unreachable-upstream exception propagates to the cooldown branch.
+        embed_fn = getattr(
+            self.embedding_service, "embed_query", self.embedding_service.embed_one
+        )
+        embed_task = asyncio.create_task(embed_fn(query))
         try:
             window_batches = self._derive_window_batches()
             expanded_keys, expanded_uids = await self._derive_expanded_users(
@@ -1283,10 +1355,116 @@ class LocalMemoryKernel:
             embed_task.cancel()
             raise
         # Real-time query vectorization (fail-open: on failure return
-        # empty, never blocking the injection path)
-        query_vec = await embed_task
+        # empty, never blocking the injection path).
+        # Hard timeout (read-side budget): the host client carries its own
+        # long timeout; upstream jitter can drag the whole injection path for
+        # minutes, while recall is optional context -- timeout abandons the
+        # round. Note: relies on the underlying client honoring cancellation
+        # (httpx does).
+        # Cooldown scope (see the vector_ops module header): only
+        # timeout/unreachable upstreams cool down; a 4xx, parse or
+        # programming error on a single query only skips this round.
+        try:
+            query_vec = await asyncio.wait_for(
+                embed_task,
+                timeout=self.config.recall_embed_timeout_ms / 1000.0,
+            )
+            # Any non-timeout exit resets the streak: only consecutive
+            # timeouts may trip the cooldown (a timeout separated by a
+            # success/None/degrade is not consecutive).
+            self._embed_timeout_streak = 0
+        except asyncio.TimeoutError as exc:
+            # Timeout: a single one only abandons this round (long queries
+            # are common); two consecutive ones enter global cooling (the
+            # window still follows cooldown_seconds_for tiers)
+            window = cooldown_seconds_for(
+                exc, self.config.recall_network_cooldown_seconds
+            )
+            if window <= 0:
+                # Cooldown disabled: never write a deadline or cool down
+                self._embed_timeout_streak = 0
+                logger.warning(
+                    "recall 查询向量化超时（>%dms），本轮跳过召回（网络保护已关闭）session=%s",
+                    self.config.recall_embed_timeout_ms, session_id,
+                )
+            else:
+                self._embed_timeout_streak += 1
+                if self._embed_timeout_streak >= _TIMEOUT_STREAK_TRIP:
+                    self._embed_timeout_streak = 0
+                    self._embed_down_until = time.monotonic() + window
+                    self._embed_cooldown_warned = False
+                    logger.warning(
+                        "recall 查询向量化连续超时（>%dms ×%d），本轮跳过召回；冷却 %.0fs session=%s",
+                        self.config.recall_embed_timeout_ms,
+                        _TIMEOUT_STREAK_TRIP,
+                        window,
+                        session_id,
+                    )
+                else:
+                    logger.warning(
+                        "recall 查询向量化单次超时（>%dms），仅本轮跳过召回，未冷却 session=%s",
+                        self.config.recall_embed_timeout_ms, session_id,
+                    )
+            self._log_search(
+                session_id=session_id, query=query, scope=scope, top_k=top_k,
+                candidates_n=0, exclude_batches=window_batches,
+                expansion_n=len(expanded_keys) + len(expanded_uids),
+                threshold_dropped=0, dedup_dropped=0, rows=[],
+                skipped="embed_timeout",
+            )
+            return []
+        except Exception as exc:
+            # Non-timeout exit: reset the streak (only consecutive timeouts
+            # accumulate).
+            self._embed_timeout_streak = 0
+            if not is_upstream_unreachable(exc):
+                # Non-network error: only this round is skipped, no cooling
+                logger.warning(
+                    "recall 查询向量化异常（非网络错误，本轮跳过，不冷却）session=%s",
+                    session_id, exc_info=True,
+                )
+            else:
+                # Explicit upstream failure (connection/5xx/429): cool down
+                # immediately, no consecutive-count wait
+                window = cooldown_seconds_for(
+                    exc, self.config.recall_network_cooldown_seconds
+                )
+                if window <= 0:
+                    logger.warning(
+                        "recall 查询向量化上游不可达（%s），本轮跳过召回（网络保护已关闭）session=%s",
+                        type(exc).__name__, session_id,
+                    )
+                else:
+                    self._embed_down_until = time.monotonic() + window
+                    self._embed_cooldown_warned = False
+                    logger.warning(
+                        "recall 查询向量化上游不可达（%s），本轮跳过召回；冷却 %.0fs session=%s",
+                        type(exc).__name__,
+                        window,
+                        session_id,
+                    )
+            self._log_search(
+                session_id=session_id, query=query, scope=scope, top_k=top_k,
+                candidates_n=0, exclude_batches=window_batches,
+                expansion_n=len(expanded_keys) + len(expanded_uids),
+                threshold_dropped=0, dedup_dropped=0, rows=[],
+                skipped="embed_error",
+            )
+            return []
+        finally:
+            if not embed_task.done():
+                embed_task.cancel()
         if query_vec is None:
+            # Non-timeout exit: reset the streak (see the success branch).
+            self._embed_timeout_streak = 0
             logger.warning("recall 查询向量化失败（embedding 不可用），返回空结果")
+            self._log_search(
+                session_id=session_id, query=query, scope=scope, top_k=top_k,
+                candidates_n=0, exclude_batches=window_batches,
+                expansion_n=len(expanded_keys) + len(expanded_uids),
+                threshold_dropped=0, dedup_dropped=0, rows=[],
+                skipped="embed_error",
+            )
             return []
 
         use_rerank = self.rerank_client is not None and self.config.rerank_enabled
@@ -1373,34 +1551,140 @@ class LocalMemoryKernel:
             )
             return []
 
-        # Rerank (on failure degrade to plain vector order; the rerank
-        # score is the final relevance)
+        # Rerank (on failure degrade to plain vector order; the rerank score is
+        # the final relevance). Scores are passed through untouched by default;
+        # _invoke_rerank applies sigmoid only when rerank_sigmoid_enabled is on.
         score_is_absolute = False
         if use_rerank:
-            try:
-                ranked = await self.rerank_client.rerank(
-                    query, [r["content"] for r in rows], top_k=len(rows)
-                )
-                score_by_index = dict(ranked)
-                for idx, row in enumerate(rows):
-                    # Candidates not returned get -1 and queue at the tail
-                    # (candidates are kept, never silently dropped)
-                    row["score"] = score_by_index.get(idx, -1.0)
-                rows.sort(key=lambda r: float(r["score"]), reverse=True)
-                score_is_absolute = True
-            except Exception:
-                logger.warning("重排序失败，退化为纯向量序", exc_info=True)
+            # Read-side network cooldown: inside the window skip the rerank
+            # call outright and degrade to plain vector order (same
+            # fail-open path as a failure, but without paying the timeout).
+            now_m = time.monotonic()
+            if now_m < self._rerank_down_until:
+                remaining = self._rerank_down_until - now_m
+                if not self._rerank_cooldown_warned:
+                    self._rerank_cooldown_warned = True
+                    logger.warning(
+                        "重排序跳过：rerank 上游冷却中（剩余 %.1fs）——本窗口内后续跳过降为 debug session=%s",
+                        remaining, session_id,
+                    )
+                else:
+                    logger.debug(
+                        "rerank 跳过：冷却中（剩余 %.1fs）session=%s",
+                        remaining, session_id,
+                    )
                 rows = self._sort_by_relevance(rows)
+            else:
+                # Window expired: reset so the next cooldown can warn once
+                self._rerank_cooldown_warned = False
+                try:
+                    # Hard timeout: upstream jitter can drag the injection
+                    # path; timeout degrades to plain vector order (never
+                    # returns empty). Note: relies on the client honoring
+                    # cancellation (httpx does).
+                    ranked = await asyncio.wait_for(
+                        self._invoke_rerank(
+                            query, [r["content"] for r in rows]
+                        ),
+                        timeout=self.config.recall_rerank_timeout_ms / 1000.0,
+                    )
+                    score_by_index = dict(ranked)
+                    # Sentinel for candidates rerank did not return: -1.0 when
+                    # sigmoid is off (the backend's real scores are 0~1, so any
+                    # threshold > 0 filters these rows out -- they are NOT
+                    # guaranteed to survive), 0.0 when sigmoid is on (sigmoid of
+                    # a finite logit is always > 0). Either way they queue at
+                    # the tail; never reverse the 0.0 sentinel to
+                    # log(p/(1-p)) as an extreme negative score.
+                    sentinel = 0.0 if self.config.rerank_sigmoid_enabled else -1.0
+                    for idx, row in enumerate(rows):
+                        row["score"] = score_by_index.get(idx, sentinel)
+                    rows.sort(key=lambda r: float(r["score"]), reverse=True)
+                    score_is_absolute = True
+                    self._rerank_timeout_streak = 0
+                except asyncio.TimeoutError as exc:
+                    # Single timeout only degrades this round; two
+                    # consecutive timeouts enter global cooling
+                    window = cooldown_seconds_for(
+                        exc, self.config.recall_network_cooldown_seconds
+                    )
+                    if window <= 0:
+                        # Cooldown disabled: never write a deadline or cool down
+                        self._rerank_timeout_streak = 0
+                        logger.warning(
+                            "重排序超时（>%dms），本轮退化纯向量序（网络保护已关闭）session=%s",
+                            self.config.recall_rerank_timeout_ms,
+                            session_id,
+                        )
+                    else:
+                        self._rerank_timeout_streak += 1
+                        if self._rerank_timeout_streak >= _TIMEOUT_STREAK_TRIP:
+                            self._rerank_timeout_streak = 0
+                            self._rerank_down_until = time.monotonic() + window
+                            self._rerank_cooldown_warned = False
+                            logger.warning(
+                                "重排序连续超时（>%dms ×%d），退化纯向量序；冷却 %.0fs session=%s",
+                                self.config.recall_rerank_timeout_ms,
+                                _TIMEOUT_STREAK_TRIP,
+                                window,
+                                session_id,
+                            )
+                        else:
+                            logger.warning(
+                                "重排序单次超时（>%dms），仅本轮退化纯向量序，未冷却 session=%s",
+                                self.config.recall_rerank_timeout_ms,
+                                session_id,
+                            )
+                    rows = self._sort_by_relevance(rows)
+                except Exception as exc:
+                    # Every non-timeout exit resets the streak; only
+                    # consecutive timeouts may trip the cooldown.
+                    self._rerank_timeout_streak = 0
+                    # Cooldown scope (see the vector_ops module header): only
+                    # unreachable upstreams cool down; parse/programming or a
+                    # single 4xx only degrades this round.
+                    if isinstance(exc, _EmptyRerankResult):
+                        # Empty result: fail open without a traceback (it
+                        # carries no diagnostic information and would spam one
+                        # per session per round).
+                        logger.info("重排序返回空结果（本轮退化纯向量序，不冷却）")
+                    elif is_upstream_unreachable(exc):
+                        # Explicit upstream failure: cool down immediately
+                        # (skip the consecutive-count wait)
+                        window = cooldown_seconds_for(
+                            exc, self.config.recall_network_cooldown_seconds
+                        )
+                        if window <= 0:
+                            logger.warning(
+                                "重排序上游不可达（%s），退化为纯向量序（网络保护已关闭）",
+                                type(exc).__name__,
+                                exc_info=True,
+                            )
+                        else:
+                            self._rerank_down_until = time.monotonic() + window
+                            self._rerank_cooldown_warned = False
+                            logger.warning(
+                                "重排序上游不可达（%s），退化为纯向量序；冷却 %.0fs",
+                                type(exc).__name__,
+                                window,
+                                exc_info=True,
+                            )
+                    else:
+                        logger.warning(
+                            "重排序非网络错误（本轮退化为纯向量序，不冷却）",
+                            exc_info=True,
+                        )
+                    rows = self._sort_by_relevance(rows)
         else:
             rows = self._sort_by_relevance(rows)
 
-        # Relevance threshold filter (rerank score or cosine similarity,
-        # uniformly applied to score). Skipped only for the hybrid
-        # retrieval's degraded order (rerank off/failed and rows carry RRF
-        # fused scores): RRF is a relative ranking score of ~0.01-0.03
-        # magnitude, and an absolute-score threshold would kill everything;
-        # the pure-vector degraded order (cosine) keeps the same scale and
-        # is filtered as usual
+        # Relevance threshold filter: applied uniformly to the score (rerank
+        # score, or cosine similarity on the degraded order). It is skipped
+        # only for the hybrid retrieval's degraded order (rerank off/failed
+        # and rows carry RRF fused scores): RRF is a relative ranking score of
+        # ~0.01-0.03 magnitude, and an absolute-score threshold would kill
+        # everything; the pure-vector degraded order (cosine) keeps the same
+        # scale and is filtered as usual.
         threshold_dropped = 0
         threshold = self.config.recall_relevance_threshold
         score_is_rrf = (
@@ -1424,7 +1708,15 @@ class LocalMemoryKernel:
         # filter and before truncation, score x 2^(-age/H) then reorder --
         # reorders only, never filters; a missing occurred_at counts as
         # unknown age and is not down-weighted (factor 1.0); future
-        # timestamps (clock skew) are clamped to 0
+        # timestamps (clock skew) are clamped to 0.
+        # Scale interaction: the host backends return rerank scores in 0~1
+        # (passed through by default; sigmoid when enabled also yields 0~1)
+        # and the degraded order uses cosine (also 0~1), so multiplying by a
+        # 0~1 decay factor means "relevance weight decays with age" -- the
+        # only sound semantics. On raw logits (which can be negative; only
+        # relevant for legacy backends and should be handled by enabling
+        # rerank_sigmoid_enabled) the same multiplication would *raise* old
+        # memories (-0.94 x 0.5 = -0.47 > -0.94).
         if self.config.recall_time_decay_enabled and rows:
             half_life = self.config.recall_time_decay_half_life_days
             now = self._now()
@@ -2786,11 +3078,18 @@ class LocalMemoryKernel:
         threshold_dropped: int,
         dedup_dropped: int,
         rows: list[dict],
+        skipped: str | None = None,
     ) -> None:
-        """Write a search event (a no-op when logging is not enabled)."""
+        """Write a search event (a no-op when logging is not enabled).
+
+        ``skipped`` is optional and only present when the round bailed out
+        before retrieval (e.g. ``embed_cooldown`` / ``embed_timeout`` /
+        ``embed_error``); it is omitted otherwise for backward compatibility
+        with the offline analysis scripts reading this JSONL.
+        """
         if self._recall_log is None:
             return
-        self._recall_log.write({
+        event: dict = {
             "event": "search",
             "session_id": session_id,
             "query": query,
@@ -2811,7 +3110,10 @@ class LocalMemoryKernel:
                 }
                 for r in rows
             ],
-        })
+        }
+        if skipped is not None:
+            event["skipped"] = skipped
+        self._recall_log.write(event)
 
     def _log_inject(
         self,
@@ -2887,6 +3189,58 @@ class LocalMemoryKernel:
                 shared_left -= 1
                 kept.append(row)
         return kept
+
+    async def _invoke_rerank(
+        self, query: str, documents: list[str]
+    ) -> list[tuple[int, float]]:
+        """Call the rerank client and validate/normalize its scores.
+
+        Backend contract: the host rerank backends (SiliconFlow / Bailian)
+        return ``relevance_score`` already in 0~1, not raw logits. By default
+        (``rerank_sigmoid_enabled=False``) scores are passed through untouched.
+        When enabled, each score is mapped through ``_sigmoid`` (monotonic and
+        invertible): a 0~1 input then lands in 0.5~0.731, so a threshold <= 0.5
+        filters nothing and > 0.731 filters everything; convert a legacy logit
+        threshold via ``sigmoid(v)`` (e.g. 0.1 -> 0.525, 0.3 -> 0.574).
+
+        Validation (a NaN/inf/out-of-range/duplicate entry would corrupt the
+        downstream sort): every index must be an in-range, unique integer and
+        every score a finite number; any violation raises, so the caller's
+        existing fail-open (plain vector order) applies instead of silently
+        dropping bad rows.
+
+        Raises:
+            _EmptyRerankResult: the client returned an empty list. Treated as a
+                failure (fail-open), but logged quietly by the caller.
+            ValueError: an invalid index or non-finite/non-numeric score.
+        """
+        if self.rerank_client is None:
+            raise RuntimeError("rerank 客户端未配置")
+        ranked = await self.rerank_client.rerank(
+            query, documents, top_k=len(documents)
+        )
+        if not ranked:
+            raise _EmptyRerankResult("rerank 返回空结果")
+        n_docs = len(documents)
+        seen: set[int] = set()
+        out: list[tuple[int, float]] = []
+        use_sigmoid = self.config.rerank_sigmoid_enabled
+        for idx, score in ranked:
+            if isinstance(idx, bool) or not isinstance(idx, int):
+                raise ValueError(f"rerank 返回非法索引（非整数）: {idx!r}")
+            if idx < 0 or idx >= n_docs:
+                raise ValueError(f"rerank 索引越界: {idx} (documents={n_docs})")
+            if idx in seen:
+                raise ValueError(f"rerank 索引重复: {idx}")
+            seen.add(idx)
+            try:
+                score_f = float(score)
+            except (TypeError, ValueError):
+                raise ValueError(f"rerank 返回非数值分数: {score!r}")
+            if not math.isfinite(score_f):
+                raise ValueError(f"rerank 返回非有限分数: {score!r}")
+            out.append((idx, _sigmoid(score_f) if use_sigmoid else score_f))
+        return out
 
     @staticmethod
     def _sort_by_relevance(rows: list[dict]) -> list[dict]:

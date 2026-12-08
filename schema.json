@@ -180,7 +180,7 @@
     "type": "float",
     "name": "召回相关度阈值",
     "default": 0.0,
-    "hint": "低于此值过滤（0=不过滤）。"
+    "hint": "作用于 rerank 分数或退化路径的 cosine 相似度（0~1）；0=不过滤。默认分数原样透传；开启 rerank sigmoid 且后端返回 0~1 时可达区间仅 0.5~0.731（≤0.5 不过滤、>0.731 全过滤）。混合检索降级序的 RRF 相对分不套用本阈值。"
   },
   "recall_max_tokens": {
     "type": "integer",
@@ -324,6 +324,30 @@
     "type": "integer",
     "name": "重排序候选数",
     "default": 50
+  },
+  "rerank_sigmoid_enabled": {
+    "type": "switch",
+    "name": "rerank 分数 sigmoid 归一化",
+    "default": false,
+    "hint": "默认关闭：分数原样透传（SiliconFlow/Bailian 返回 0~1 relevance_score）。开启后对每个分数做 sigmoid：若后端本就返回 0~1，可达区间压缩为 0.5~0.731（阈值 ≤0.5 等于不过滤、>0.731 过滤全部）；旧 logit 阈值按 sigmoid(v) 换算（0.1→0.525、0.3→0.574）。"
+  },
+  "recall_embed_timeout_ms": {
+    "type": "integer",
+    "name": "读侧向量化超时（毫秒）",
+    "default": 2000,
+    "hint": "仅召回路径：超时放弃本轮召回（写链路不受影响）；连续 2 次才冷却。"
+  },
+  "recall_rerank_timeout_ms": {
+    "type": "integer",
+    "name": "读侧重排序超时（毫秒）",
+    "default": 3000,
+    "hint": "超时退化为纯向量序；连续 2 次才冷却。"
+  },
+  "recall_network_cooldown_seconds": {
+    "type": "float",
+    "name": "读侧网络冷却（秒）",
+    "default": 60.0,
+    "hint": "超时连续 2 次、或显式上游不可达（连接/5xx/429）立即，进入该窗口后跳过对应调用；429 用更短窗口（≤10s）。进程级全局：一个会话触发后所有会话同时跳过。0=关闭；普通 4xx/500 不冷却。"
   },
   "failure_threshold": {
     "type": "integer",

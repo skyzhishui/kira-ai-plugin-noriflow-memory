@@ -89,7 +89,9 @@ _CONFIG_GROUPS: list[tuple[str, str, tuple[str, ...]]] = [
         "recall_top_k", "recall_relevance_threshold", "recall_max_tokens",
         "recall_time_decay_enabled", "recall_time_decay_half_life_days",
         "summary_recall_session_scoped", "topic_blacklist",
-        "rerank_enabled", "rerank_candidates",
+        "rerank_enabled", "rerank_candidates", "rerank_sigmoid_enabled",
+        "recall_embed_timeout_ms", "recall_rerank_timeout_ms",
+        "recall_network_cooldown_seconds",
     )),
     ("quality", "召回质量与画像", (
         "recall_hint_enabled", "recall_expansion_enabled",

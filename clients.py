@@ -37,6 +37,12 @@ class KiraEmbeddingClient:
 
     async def embed(self, text: str) -> list[float]:
         vectors = await self._client.embed([text])
+        # Explicit empty check: the host returns [] on some failures; indexing
+        # [0] would raise a bare IndexError that the caller swallows as a
+        # generic failure, hiding the real cause. Raise a clear RuntimeError so
+        # embed_query can classify it (a parse/protocol failure -> no cooldown).
+        if not vectors:
+            raise RuntimeError("embedding 宿主返回空结果")
         return vectors[0]
 
     async def embed_batch(self, texts: list[str]) -> list[list[float]]:

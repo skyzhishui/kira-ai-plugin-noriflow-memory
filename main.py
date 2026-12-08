@@ -468,6 +468,12 @@ def _build_config(raw: dict) -> LocalMemoryConfig:
         topic_blacklist=_cfg_strlist(raw, "topic_blacklist"),
         rerank_enabled=_cfg_bool(raw, "rerank_enabled", True),
         rerank_candidates=_cfg_int(raw, "rerank_candidates", 50),
+        rerank_sigmoid_enabled=_cfg_bool(raw, "rerank_sigmoid_enabled", False),
+        recall_embed_timeout_ms=_cfg_int(raw, "recall_embed_timeout_ms", 2000),
+        recall_rerank_timeout_ms=_cfg_int(raw, "recall_rerank_timeout_ms", 3000),
+        recall_network_cooldown_seconds=_cfg_float(
+            raw, "recall_network_cooldown_seconds", 60.0
+        ),
         recall_expansion_enabled=_cfg_bool(raw, "recall_expansion_enabled", True),
         recall_expansion_recent_batches=_cfg_int(
             raw, "recall_expansion_recent_batches", 20
