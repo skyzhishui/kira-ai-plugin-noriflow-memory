@@ -12,10 +12,12 @@
 
 - 新增 `EmbeddingService.embed_query`：上游不可达原样抛出（供 kernel 进入冷却），其余失败仍返回 None；写链路 `embed_one`/`embed_batch` 维持 fail-open 不变。`KiraEmbeddingClient.embed` 显式判空（宿主返回 `[]` 抛 RuntimeError 而非 IndexError）。
 - 修复 streak 漏复位导致的假冷却：成功、`query_vec is None`、非网络异常、rerank 成功/非网络降级等所有非超时退出路径都归零对应 streak，只有连续超时才累加。
-- `recall_network_cooldown_seconds=0` 时不再写 deadline、不打冷却日志、不进入冷却分支。
+- `recall_network_cooldown_seconds=0` 时清除 embedding 和 rerank 已有的冷却窗口、超时计数与告警状态，热更新后无需等待旧窗口到期即可恢复请求。
+- 客户端超时（含重试耗尽后包装的超时）与读侧预算超时共用连续两次门槛；重试包装的 HTTP 429 同样使用不超过 10 秒的冷却窗口。
+- embedding 预算从请求启动时计时，与扩选并行；扩选失败或召回被取消时，取消并回收 embedding 任务，同时保留原始异常。
 - 冷却跳过 / embed 超时 / embed 异常三条早退路径补写 recall_log（`candidates=0` + 可选 `skipped` 字段：`embed_cooldown`/`embed_timeout`/`embed_error`），与既有出口一致。
 - 空 rerank 返回降噪为 info（不带 traceback）；真正的客户端异常保留 `exc_info=True`。
-- `_TRANSPORT_EXCS` 收窄为连接/读写/超时类，排除纯解析错误（`httpx.DecodingError` 不再误冷却）；`_TIMEOUT_EXCS` 改用 `asyncio.TimeoutError`；`_cooldown_warned` 更名 `_embed_cooldown_warned`。
+- `_TRANSPORT_EXCS` 收窄为连接/读写/超时类，排除纯解析错误（`httpx.DecodingError` 不再误冷却）；`_cooldown_warned` 更名 `_embed_cooldown_warned`。
 - 文档统一：阈值作用对象（含混合检索 RRF 降级序不套用）、冷却触发条件（超时连续 2 次/显式不可达立即）、429 短窗口（≤10s）、冷却为进程级全局、部分返回哨兵行会被阈值过滤。
 - `requirements-dev.txt` 补 `httpx`（CI 逐文件直跑测试需要；运行时由 KiraAI 核心提供）。
 

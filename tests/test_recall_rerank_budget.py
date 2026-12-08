@@ -23,6 +23,7 @@ Run (plugin dir): python tests/test_recall_rerank_budget.py
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import logging
 import math
@@ -189,7 +190,7 @@ class _SlowRerank:
 
 
 class _FlakyRerank:
-    """Per-call script: "slow" sleeps past the timeout, else a canned result."""
+    """Per-call script: sleep, raise a client error, or return a canned result."""
 
     def __init__(self, modes) -> None:
         self.modes = list(modes)
@@ -200,6 +201,8 @@ class _FlakyRerank:
         self.calls += 1
         if mode == "slow":
             await asyncio.sleep(5.0)
+        if isinstance(mode, Exception):
+            raise mode
         return mode
 
 
@@ -406,7 +409,7 @@ async def test_partial_result_threshold_filters_off_sentinel() -> None:
     assert [i.content for i in items] == ["内容-C", "内容-A"]
 
 
-async def test_default_threshold_and_new_keys() -> None:
+def test_default_threshold_and_new_keys() -> None:
     cfg = LocalMemoryConfig(dsn="postgresql://stub")
     assert cfg.recall_relevance_threshold == 0.0
     assert cfg.rerank_sigmoid_enabled is False
@@ -617,6 +620,60 @@ async def test_zero_cooldown_never_disables_or_warns_cooling() -> None:
         assert _count(_warnings(rec), "冷却") == 0
 
 
+def _assert_cooldown_cleared(kernel) -> None:
+    assert kernel._embed_down_until == kernel._rerank_down_until == 0.0
+    assert kernel._embed_timeout_streak == kernel._rerank_timeout_streak == 0
+    assert not kernel._embed_cooldown_warned and not kernel._rerank_cooldown_warned
+
+
+async def test_hot_disable_clears_existing_cooldowns() -> None:
+    emb = _StubEmbedding()
+    rerank = _ListRerank([(0, 0.8)])
+    kernel = _kernel(_RecallDB([_row("A", 0.5)]), embedding=emb, rerank=rerank)
+    kernel._rerank_down_until = time.monotonic() + 60.0
+    assert (await kernel.search(query="Q", top_k=5, session_id="s1"))[0].score == 0.5
+    assert rerank.calls == 0 and kernel._rerank_cooldown_warned
+
+    kernel._embed_down_until = time.monotonic() + 60.0
+    assert await kernel.search(query="Q", top_k=5, session_id="s1") == []
+    assert emb.calls == 1 and kernel._embed_cooldown_warned
+    kernel._embed_timeout_streak = kernel._rerank_timeout_streak = 1
+
+    kernel.config.recall_network_cooldown_seconds = 0
+    items = await kernel.search(query="Q", top_k=5, session_id="s1")
+    assert items[0].score == 0.8
+    assert (emb.calls, rerank.calls) == (2, 1)
+    _assert_cooldown_cleared(kernel)
+
+
+async def test_hot_disable_during_embedding_retries_rerank() -> None:
+    embed_started = asyncio.Event()
+    release_embed = asyncio.Event()
+
+    class GatedEmbedding(_StubEmbedding):
+        async def embed_one(self, text):
+            embed_started.set()
+            await release_embed.wait()
+            return await super().embed_one(text)
+
+    rerank = _ListRerank([(0, 0.8)])
+    kernel = _kernel(
+        _RecallDB([_row("A", 0.5)]), embedding=GatedEmbedding(), rerank=rerank,
+    )
+    kernel._rerank_down_until = time.monotonic() + 60.0
+    kernel._rerank_timeout_streak = 1
+    kernel._rerank_cooldown_warned = True
+    search = asyncio.create_task(kernel.search(query="Q", top_k=5, session_id="s1"))
+    try:
+        await asyncio.wait_for(embed_started.wait(), 2)
+        kernel.config.recall_network_cooldown_seconds = 0
+    finally:
+        release_embed.set()
+        items = await search
+    assert items[0].score == 0.8 and rerank.calls == 1
+    _assert_cooldown_cleared(kernel)
+
+
 class _CaptureRecallLog:
     def __init__(self) -> None:
         self.events: list[dict] = []
@@ -693,6 +750,128 @@ async def test_cooldown_skips_db_and_write_still_embeds() -> None:
 # ----------------------------------------------------------------------
 # network budget basics (timeout -> degrade, 500 no cooldown, 429 short)
 # ----------------------------------------------------------------------
+
+
+class _BlockedEmbedding(_StubEmbedding):
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = asyncio.Event()
+        self.cancelled = asyncio.Event()
+        self.finish_cleanup = asyncio.Event()
+        self.finish_cleanup.set()
+        self.cleaned_up = asyncio.Event()
+
+    async def embed_one(self, text):
+        self.started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            self.cancelled.set()
+            await self.finish_cleanup.wait()
+            self.cleaned_up.set()
+            raise
+
+
+async def test_embedding_budget_expires_while_expansion_is_pending() -> None:
+    emb = _BlockedEmbedding()
+    db = _RecallDB([_row("A", 0.9)])
+    kernel = _kernel(db, embedding=emb, recall_embed_timeout_ms=100)
+
+    async def expand(*args):
+        # Expansion stays pending until the embedding budget cancels the call.
+        # The outer bound only prevents hangs if that cancellation never happens.
+        await asyncio.wait_for(emb.cleaned_up.wait(), 2)
+        assert emb.started.is_set() and emb.cancelled.is_set()
+        return [], []
+
+    kernel._derive_expanded_users = expand
+    assert await kernel.search(query="Q", top_k=5, session_id="s1") == []
+    assert kernel._embed_timeout_streak == 1 and db.search_calls == 0
+
+
+async def test_embedding_completed_in_budget_survives_slow_expansion() -> None:
+    embedding_finished = asyncio.Event()
+
+    class FastEmbedding(_StubEmbedding):
+        async def embed_one(self, text):
+            result = await super().embed_one(text)
+            embedding_finished.set()
+            return result
+
+    kernel = _kernel(
+        _RecallDB([_row("A", 0.9)]), embedding=FastEmbedding(),
+        recall_embed_timeout_ms=100,
+    )
+
+    async def expand(*args):
+        await asyncio.wait_for(embedding_finished.wait(), 2)
+        # Let expansion outlast the embedding budget without asserting on time.
+        await asyncio.sleep(2 * kernel.config.recall_embed_timeout_ms / 1000)
+        return [], []
+
+    kernel._derive_expanded_users = expand
+    items = await kernel.search(query="Q", top_k=5, session_id="s1")
+    assert [item.content for item in items] == ["内容-A"]
+    assert kernel._embed_timeout_streak == 0
+
+
+async def test_expansion_failure_drains_already_timed_out_embedding() -> None:
+    emb = _BlockedEmbedding()
+    kernel = _kernel(_RecallDB([]), embedding=emb, recall_embed_timeout_ms=100)
+    loop = asyncio.get_running_loop()
+    prior_tasks = asyncio.all_tasks()
+    prior_handler = loop.get_exception_handler()
+    loop_errors = []
+
+    async def expand(*args):
+        # Search launches its embedding task before entering expansion. Wait
+        # for it to finish without reading the result, to exercise cleanup of
+        # an already completed exceptional task, not just cancellation.
+        (task,) = asyncio.all_tasks() - prior_tasks
+        done, _ = await asyncio.wait((task,), timeout=2)
+        assert task in done and emb.cleaned_up.is_set()
+        raise ValueError("expansion failed")
+
+    kernel._derive_expanded_users = expand
+    loop.set_exception_handler(lambda _loop, context: loop_errors.append(context))
+    try:
+        try:
+            await kernel.search(query="Q", top_k=5, session_id="s1")
+        except ValueError as exc:
+            assert str(exc) == "expansion failed"
+        else:
+            raise AssertionError("search must propagate the expansion failure")
+        gc.collect()
+        assert not loop_errors
+        assert not (asyncio.all_tasks() - prior_tasks)
+    finally:
+        loop.set_exception_handler(prior_handler)
+
+
+async def test_search_cancellation_waits_for_inflight_embedding_cleanup() -> None:
+    emb = _BlockedEmbedding()
+    emb.finish_cleanup.clear()
+    kernel = _kernel(_RecallDB([]), embedding=emb)
+
+    async def expand(*args):
+        await asyncio.Future()
+
+    kernel._derive_expanded_users = expand
+    search = asyncio.create_task(kernel.search(query="Q", top_k=5, session_id="s1"))
+    try:
+        await asyncio.wait_for(emb.started.wait(), 2)
+        search.cancel()
+        await asyncio.wait_for(emb.cancelled.wait(), 2)
+        assert not search.done()
+    finally:
+        emb.finish_cleanup.set()
+        try:
+            await search
+        except asyncio.CancelledError:
+            pass
+        else:
+            raise AssertionError("search must propagate caller cancellation")
+    assert emb.cleaned_up.is_set()
 
 
 async def test_rerank_timeout_degrades_then_cools_down() -> None:
@@ -794,16 +973,32 @@ def test_http_error_cause_walk() -> None:
     assert not _vector_ops.is_upstream_unreachable(httpx.HTTPError("no cause"))
 
 
+def _retry_error(cause: Exception) -> httpx.HTTPError:
+    exc = httpx.HTTPError("retry exhausted")
+    exc.__cause__ = cause
+    return exc
+
+
 def test_cooldown_seconds_tiers() -> None:
     request = httpx.Request("POST", "https://example.invalid/x")
     e429 = httpx.HTTPStatusError(
         "429", request=request, response=httpx.Response(429, request=request)
     )
-    assert _vector_ops.cooldown_seconds_for(e429, 60.0) == 10.0
-    assert _vector_ops.cooldown_seconds_for(e429, 5.0) == 5.0  # min(base,10)
+    for exc in (e429, _retry_error(e429), _retry_error(_retry_error(e429))):
+        assert _vector_ops.is_upstream_unreachable(exc)
+        assert _vector_ops.cooldown_seconds_for(exc, 60.0) == 10.0
+        assert _vector_ops.cooldown_seconds_for(exc, 5.0) == 5.0
+        assert _vector_ops.cooldown_seconds_for(exc, 0.0) == 0.0
+    e503 = httpx.HTTPStatusError(
+        "503", request=request, response=httpx.Response(503, request=request)
+    )
+    assert _vector_ops.cooldown_seconds_for(_retry_error(e503), 60.0) == 60.0
+    subclass = httpx.DecodingError("not a retry wrapper")
+    subclass.__cause__ = e429
+    assert not _vector_ops.is_upstream_unreachable(subclass)
+    assert _vector_ops.cooldown_seconds_for(subclass, 60.0) == 60.0
     assert _vector_ops.cooldown_seconds_for(asyncio.TimeoutError(), 60.0) == 60.0
     assert _vector_ops.cooldown_seconds_for(asyncio.TimeoutError(), 0.0) == 0.0
-    assert _vector_ops.cooldown_seconds_for(e429, 0.0) == 0.0
 
 
 # ----------------------------------------------------------------------
@@ -815,11 +1010,58 @@ class _FakeEmbedClient:
     def __init__(self, exc=None, result=None):
         self.exc = exc
         self.result = result if result is not None else [1.0]
+        self.calls = 0
 
     async def embed(self, text):
+        self.calls += 1
         if self.exc is not None:
             raise self.exc
         return self.result
+
+
+async def test_embed_client_timeouts_follow_consecutive_gate() -> None:
+    client = _FakeEmbedClient()
+    kernel = _kernel(_RecallDB([_row("A", 0.9)]), embedding=EmbeddingService(client, dims=1))
+    log = _CaptureRecallLog()
+    kernel._recall_log = log
+
+    client.exc = httpx.ReadTimeout("client timed out")
+    assert await kernel.search(query="Q", top_k=5, session_id="s1") == []
+    assert kernel._embed_timeout_streak == 1 and kernel._embed_down_until == 0.0
+    assert log.events[-1]["skipped"] == "embed_timeout"
+
+    client.exc = None
+    assert await kernel.search(query="Q", top_k=5, session_id="s1")
+    assert kernel._embed_timeout_streak == 0
+
+    client.exc = _retry_error(_retry_error(httpx.ConnectTimeout("client timed out")))
+    assert await kernel.search(query="Q", top_k=5, session_id="s1") == []
+    assert kernel._embed_timeout_streak == 1 and kernel._embed_down_until == 0.0
+    assert log.events[-1]["skipped"] == "embed_timeout"
+
+    client.exc = httpx.ReadTimeout("client timed out again")
+    assert await kernel.search(query="Q", top_k=5, session_id="s1") == []
+    assert kernel._embed_down_until > time.monotonic()
+    assert await kernel.search(query="Q", top_k=5, session_id="s1") == []
+    assert client.calls == 4 and log.events[-1]["skipped"] == "embed_cooldown"
+
+
+async def test_rerank_client_timeouts_follow_consecutive_gate() -> None:
+    rerank = _FlakyRerank([
+        httpx.ReadTimeout("client timed out"), [(0, 0.8)],
+        _retry_error(httpx.ConnectTimeout("client timed out")),
+        httpx.ReadTimeout("client timed out again"),
+    ])
+    kernel = _kernel(_RecallDB([_row("A", 0.5)]), rerank=rerank)
+
+    for score, streak in ((0.5, 1), (0.8, 0), (0.5, 1)):
+        items = await kernel.search(query="Q", top_k=5, session_id="s1")
+        assert items[0].score == score
+        assert kernel._rerank_timeout_streak == streak and kernel._rerank_down_until == 0.0
+    assert (await kernel.search(query="Q", top_k=5, session_id="s1"))[0].score == 0.5
+    assert kernel._rerank_down_until > time.monotonic()
+    assert (await kernel.search(query="Q", top_k=5, session_id="s1"))[0].score == 0.5
+    assert rerank.calls == 4
 
 
 async def test_embed_query_reraises_unreachable() -> None:
@@ -881,14 +1123,22 @@ async def _run_async_tests() -> None:
     await test_rerank_window_expiry_retries()
     await test_cooldown_skip_does_not_set_absolute_score()
     await test_zero_cooldown_never_disables_or_warns_cooling()
+    await test_hot_disable_clears_existing_cooldowns()
+    await test_hot_disable_during_embedding_retries_rerank()
     await test_early_exit_logs_skipped_reason()
     await test_embed_error_logs_skipped_reason()
     await test_normal_search_event_has_no_skipped_key()
     await test_cooldown_skips_db_and_write_still_embeds()
+    await test_embedding_budget_expires_while_expansion_is_pending()
+    await test_embedding_completed_in_budget_survives_slow_expansion()
+    await test_expansion_failure_drains_already_timed_out_embedding()
+    await test_search_cancellation_waits_for_inflight_embedding_cleanup()
     await test_rerank_timeout_degrades_then_cools_down()
     await test_embed_timeout_skips_recall_then_cools_down()
     await test_rerank_500_does_not_cool_down()
     await test_rerank_429_cools_down_immediately()
+    await test_embed_client_timeouts_follow_consecutive_gate()
+    await test_rerank_client_timeouts_follow_consecutive_gate()
     await test_embed_query_reraises_unreachable()
     await test_embed_query_ordinary_error_returns_none()
     await test_embed_one_stays_fail_open()

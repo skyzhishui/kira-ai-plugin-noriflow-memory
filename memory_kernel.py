@@ -89,7 +89,12 @@ from .entity_edge import (
 )
 from .memory_encoder import MemoryEncoder
 from .recall_log import RecallLogWriter
-from .vector_ops import EmbeddingService, cooldown_seconds_for, is_upstream_unreachable
+from .vector_ops import (
+    EmbeddingService,
+    cooldown_seconds_for,
+    is_upstream_timeout,
+    is_upstream_unreachable,
+)
 
 logger = get_logger("noriflow_memory.kernel", "cyan")
 
@@ -1307,6 +1312,7 @@ class LocalMemoryKernel:
         # upstream failure skips recall outright inside the window -- retrying
         # an unavailable upstream is pure cost and would drag the injection
         # path. The write-side retain/backfill is not affected.
+        self._clear_disabled_network_cooldown()
         now_m = time.monotonic()
         if now_m < self._embed_down_until:
             remaining = self._embed_down_until - now_m
@@ -1340,84 +1346,78 @@ class LocalMemoryKernel:
         embed_fn = getattr(
             self.embedding_service, "embed_query", self.embedding_service.embed_one
         )
-        embed_task = asyncio.create_task(embed_fn(query))
+        embed_timeout_ms = self.config.recall_embed_timeout_ms
+
+        async def timed_embed() -> list[float] | None:
+            # Start the budget with the request, not after expansion. The
+            # client must honor cancellation (httpx does).
+            request = asyncio.create_task(embed_fn(query))
+            try:
+                return await asyncio.wait_for(request, embed_timeout_ms / 1000.0)
+            finally:
+                # On older asyncio, cancellation can interrupt wait_for while
+                # it is already waiting for the request to finish cancelling.
+                if not request.done():
+                    await asyncio.gather(request, return_exceptions=True)
+
+        embed_task = asyncio.create_task(timed_embed())
         try:
             window_batches = self._derive_window_batches()
             expanded_keys, expanded_uids = await self._derive_expanded_users(
                 scope, session_id, platform
             )
+            if not embed_task.done():
+                # Keep caller cancellation separate from the request's timeout.
+                await asyncio.wait((embed_task,))
         except BaseException:
-            # Search aborted: cancel the in-flight vectorization request. An
-            # orphaned task whose exception is never retrieved triggers a
-            # "never retrieved" warning (cancellation does not), and the
-            # useless HTTP request is terminated too. The normal path
-            # harvests the result via the await below.
+            # Drain even an already-failed task without masking the search error.
             embed_task.cancel()
+            await asyncio.gather(embed_task, return_exceptions=True)
             raise
+        self._clear_disabled_network_cooldown()
         # Real-time query vectorization (fail-open: on failure return
         # empty, never blocking the injection path).
-        # Hard timeout (read-side budget): the host client carries its own
-        # long timeout; upstream jitter can drag the whole injection path for
-        # minutes, while recall is optional context -- timeout abandons the
-        # round. Note: relies on the underlying client honoring cancellation
-        # (httpx does).
         # Cooldown scope (see the vector_ops module header): only
         # timeout/unreachable upstreams cool down; a 4xx, parse or
         # programming error on a single query only skips this round.
         try:
-            query_vec = await asyncio.wait_for(
-                embed_task,
-                timeout=self.config.recall_embed_timeout_ms / 1000.0,
-            )
+            query_vec = embed_task.result()
             # Any non-timeout exit resets the streak: only consecutive
             # timeouts may trip the cooldown (a timeout separated by a
             # success/None/degrade is not consecutive).
             self._embed_timeout_streak = 0
-        except asyncio.TimeoutError as exc:
-            # Timeout: a single one only abandons this round (long queries
-            # are common); two consecutive ones enter global cooling (the
-            # window still follows cooldown_seconds_for tiers)
-            window = cooldown_seconds_for(
-                exc, self.config.recall_network_cooldown_seconds
-            )
-            if window <= 0:
-                # Cooldown disabled: never write a deadline or cool down
+        except Exception as exc:
+            timed_out = is_upstream_timeout(exc)
+            skipped = "embed_timeout" if timed_out else "embed_error"
+            if not timed_out:
                 self._embed_timeout_streak = 0
-                logger.warning(
-                    "recall 查询向量化超时（>%dms），本轮跳过召回（网络保护已关闭）session=%s",
-                    self.config.recall_embed_timeout_ms, session_id,
+            if timed_out:
+                # Only two consecutive timeouts enter global cooling.
+                window = cooldown_seconds_for(
+                    exc, self.config.recall_network_cooldown_seconds
                 )
-            else:
-                self._embed_timeout_streak += 1
-                if self._embed_timeout_streak >= _TIMEOUT_STREAK_TRIP:
+                if window <= 0:
                     self._embed_timeout_streak = 0
-                    self._embed_down_until = time.monotonic() + window
-                    self._embed_cooldown_warned = False
                     logger.warning(
-                        "recall 查询向量化连续超时（>%dms ×%d），本轮跳过召回；冷却 %.0fs session=%s",
-                        self.config.recall_embed_timeout_ms,
-                        _TIMEOUT_STREAK_TRIP,
-                        window,
+                        "recall 查询向量化超时，本轮跳过召回（网络保护已关闭）session=%s",
                         session_id,
                     )
                 else:
-                    logger.warning(
-                        "recall 查询向量化单次超时（>%dms），仅本轮跳过召回，未冷却 session=%s",
-                        self.config.recall_embed_timeout_ms, session_id,
-                    )
-            self._log_search(
-                session_id=session_id, query=query, scope=scope, top_k=top_k,
-                candidates_n=0, exclude_batches=window_batches,
-                expansion_n=len(expanded_keys) + len(expanded_uids),
-                threshold_dropped=0, dedup_dropped=0, rows=[],
-                skipped="embed_timeout",
-            )
-            return []
-        except Exception as exc:
-            # Non-timeout exit: reset the streak (only consecutive timeouts
-            # accumulate).
-            self._embed_timeout_streak = 0
-            if not is_upstream_unreachable(exc):
+                    self._embed_timeout_streak += 1
+                    if self._embed_timeout_streak >= _TIMEOUT_STREAK_TRIP:
+                        self._embed_timeout_streak = 0
+                        self._embed_down_until = time.monotonic() + window
+                        self._embed_cooldown_warned = False
+                        logger.warning(
+                            "recall 查询向量化连续超时（%d 次），本轮跳过召回；冷却 %.0fs session=%s",
+                            _TIMEOUT_STREAK_TRIP, window, session_id,
+                        )
+                    else:
+                        logger.warning(
+                            "recall 查询向量化单次超时，仅本轮跳过召回，未冷却 session=%s",
+                            session_id,
+                        )
+            elif not is_upstream_unreachable(exc):
                 # Non-network error: only this round is skipped, no cooling
                 logger.warning(
                     "recall 查询向量化异常（非网络错误，本轮跳过，不冷却）session=%s",
@@ -1448,12 +1448,9 @@ class LocalMemoryKernel:
                 candidates_n=0, exclude_batches=window_batches,
                 expansion_n=len(expanded_keys) + len(expanded_uids),
                 threshold_dropped=0, dedup_dropped=0, rows=[],
-                skipped="embed_error",
+                skipped=skipped,
             )
             return []
-        finally:
-            if not embed_task.done():
-                embed_task.cancel()
         if query_vec is None:
             # Non-timeout exit: reset the streak (see the success branch).
             self._embed_timeout_streak = 0
@@ -1541,6 +1538,8 @@ class LocalMemoryKernel:
             description="recall 检索",
         ) or []
 
+        # The shared config can also change during candidate retrieval.
+        self._clear_disabled_network_cooldown()
         candidates_n = len(rows)
         if not rows:
             self._log_search(
@@ -1602,48 +1601,37 @@ class LocalMemoryKernel:
                     rows.sort(key=lambda r: float(r["score"]), reverse=True)
                     score_is_absolute = True
                     self._rerank_timeout_streak = 0
-                except asyncio.TimeoutError as exc:
-                    # Single timeout only degrades this round; two
-                    # consecutive timeouts enter global cooling
-                    window = cooldown_seconds_for(
-                        exc, self.config.recall_network_cooldown_seconds
-                    )
-                    if window <= 0:
-                        # Cooldown disabled: never write a deadline or cool down
+                except Exception as exc:
+                    timed_out = is_upstream_timeout(exc)
+                    if not timed_out:
                         self._rerank_timeout_streak = 0
-                        logger.warning(
-                            "重排序超时（>%dms），本轮退化纯向量序（网络保护已关闭）session=%s",
-                            self.config.recall_rerank_timeout_ms,
-                            session_id,
+                    if timed_out:
+                        # A single timeout degrades only this round.
+                        window = cooldown_seconds_for(
+                            exc, self.config.recall_network_cooldown_seconds
                         )
-                    else:
-                        self._rerank_timeout_streak += 1
-                        if self._rerank_timeout_streak >= _TIMEOUT_STREAK_TRIP:
+                        if window <= 0:
                             self._rerank_timeout_streak = 0
-                            self._rerank_down_until = time.monotonic() + window
-                            self._rerank_cooldown_warned = False
                             logger.warning(
-                                "重排序连续超时（>%dms ×%d），退化纯向量序；冷却 %.0fs session=%s",
-                                self.config.recall_rerank_timeout_ms,
-                                _TIMEOUT_STREAK_TRIP,
-                                window,
+                                "重排序超时，本轮退化纯向量序（网络保护已关闭）session=%s",
                                 session_id,
                             )
                         else:
-                            logger.warning(
-                                "重排序单次超时（>%dms），仅本轮退化纯向量序，未冷却 session=%s",
-                                self.config.recall_rerank_timeout_ms,
-                                session_id,
-                            )
-                    rows = self._sort_by_relevance(rows)
-                except Exception as exc:
-                    # Every non-timeout exit resets the streak; only
-                    # consecutive timeouts may trip the cooldown.
-                    self._rerank_timeout_streak = 0
-                    # Cooldown scope (see the vector_ops module header): only
-                    # unreachable upstreams cool down; parse/programming or a
-                    # single 4xx only degrades this round.
-                    if isinstance(exc, _EmptyRerankResult):
+                            self._rerank_timeout_streak += 1
+                            if self._rerank_timeout_streak >= _TIMEOUT_STREAK_TRIP:
+                                self._rerank_timeout_streak = 0
+                                self._rerank_down_until = time.monotonic() + window
+                                self._rerank_cooldown_warned = False
+                                logger.warning(
+                                    "重排序连续超时（%d 次），退化纯向量序；冷却 %.0fs session=%s",
+                                    _TIMEOUT_STREAK_TRIP, window, session_id,
+                                )
+                            else:
+                                logger.warning(
+                                    "重排序单次超时，仅本轮退化纯向量序，未冷却 session=%s",
+                                    session_id,
+                                )
+                    elif isinstance(exc, _EmptyRerankResult):
                         # Empty result: fail open without a traceback (it
                         # carries no diagnostic information and would spam one
                         # per session per round).
@@ -3189,6 +3177,13 @@ class LocalMemoryKernel:
                 shared_left -= 1
                 kept.append(row)
         return kept
+
+    def _clear_disabled_network_cooldown(self) -> None:
+        """Discard old windows and streaks when hot config disables cooldown."""
+        if self.config.recall_network_cooldown_seconds <= 0:
+            self._embed_down_until = self._rerank_down_until = 0.0
+            self._embed_timeout_streak = self._rerank_timeout_streak = 0
+            self._embed_cooldown_warned = self._rerank_cooldown_warned = False
 
     async def _invoke_rerank(
         self, query: str, documents: list[str]

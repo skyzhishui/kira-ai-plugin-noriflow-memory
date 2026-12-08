@@ -52,17 +52,35 @@ if TYPE_CHECKING:
 
 logger = get_logger("noriflow_memory.vector", "cyan")
 
+_TIMEOUT_EXCS = (asyncio.TimeoutError, httpx.TimeoutException)
+
 # Transport-layer exceptions meaning the upstream is unreachable. Deliberately
 # narrowed (instead of the whole httpx.TransportError): httpx.DecodingError is
 # a pure response-parse failure (a subclass of RequestError / historically of
 # TransportError) and must NOT cool down, matching the module header policy.
 _TRANSPORT_EXCS: tuple[type[BaseException], ...] = (
-    asyncio.TimeoutError,
-    httpx.TimeoutException,
+    *_TIMEOUT_EXCS,
     httpx.NetworkError,        # connect/read/write/close errors
     httpx.RemoteProtocolError,  # peer closed the connection mid-response
     httpx.ProxyError,
 )
+
+
+def _unwrap_retry_error(exc: BaseException) -> BaseException:
+    # Only the bare HTTPError is the retry-exhaustion wrapper.
+    if type(exc) is httpx.HTTPError:
+        seen: set[int] = set()
+        while type(exc) is httpx.HTTPError and exc.__cause__ is not None:
+            if id(exc) in seen:
+                break
+            seen.add(id(exc))
+            exc = exc.__cause__
+    return exc
+
+
+def is_upstream_timeout(exc: BaseException) -> bool:
+    """Whether the local budget or the upstream client timed out."""
+    return isinstance(_unwrap_retry_error(exc), _TIMEOUT_EXCS)
 
 
 def is_upstream_unreachable(exc: BaseException) -> bool:
@@ -78,6 +96,7 @@ def is_upstream_unreachable(exc: BaseException) -> bool:
     - everything else (4xx parameter/auth errors, ValueError/TypeError and
       other parse/programming errors) -> False.
     """
+    exc = _unwrap_retry_error(exc)
     if isinstance(exc, _TRANSPORT_EXCS):
         return True
     if isinstance(exc, httpx.HTTPStatusError):
@@ -88,9 +107,6 @@ def is_upstream_unreachable(exc: BaseException) -> bool:
         # cooling down on it would stall recall for every session because of
         # one bad query.
         return code == 429 or code in (502, 503, 504)
-    if type(exc) is httpx.HTTPError:  # retry-exhaustion wrapper (from last_exception)
-        cause = exc.__cause__
-        return cause is not None and is_upstream_unreachable(cause)
     return False
 
 
@@ -98,6 +114,7 @@ def cooldown_seconds_for(exc: BaseException, base_seconds: float) -> float:
     """Cooldown window tiering: 429 rate limit uses a shorter window (transient
     congestion); transport/timeout uses the full window (the upstream may
     genuinely be unreachable). A base of 0 disables cooldown (returns 0)."""
+    exc = _unwrap_retry_error(exc)
     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
         return min(base_seconds, 10.0)
     return base_seconds
