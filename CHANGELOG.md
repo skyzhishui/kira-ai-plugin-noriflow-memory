@@ -5,7 +5,7 @@
 ### feat: 读侧 rerank sigmoid 改为可选（新增 `rerank_sigmoid_enabled`，默认关闭）
 
 - 宿主 SiliconFlow/Bailian 的 rerank 返回 `relevance_score`（0~1，非 raw logits）；默认原样透传，关闭时阈值刻度不变（`recall_relevance_threshold` 仍可配到 1.0）。
-- 开启后对每个返回分数做 sigmoid，便于沿用旧 logit 口径阈值；若后端本就返回 0~1，归一化后可达区间仅 0.5~0.731（阈值 ≤0.5 等于不过滤、>0.731 过滤全部），旧 logit 阈值按 `sigmoid(v)` 换算（0.1→0.525、0.3→0.574）。
+- 开启后对每个返回分数做 sigmoid，便于沿用旧 logit 口径阈值；若后端本就返回 0~1，实际返回分数的可达区间为 0.5~sigmoid(1)（上界约 0.731059）：阈值 ≤0.5 不过滤实际评分项，超过 sigmoid(1) 才会过滤全部实际评分项；部分返回中的缺项哨兵为 0.0，任意正阈值仍会过滤缺项，阈值 0 则完全关闭过滤。旧 logit 阈值按 `sigmoid(v)` 换算（0.1→0.525、0.3→0.574）。
 - 未返回候选哨兵：关闭时保持 `-1.0`，开启时用 `0.0`；`_invoke_rerank` 新增有限性校验（NaN/inf/索引越界/重复按失败 fail-open）。
 
 ### fix: 读侧网络预算冷却状态机与可观测性
@@ -15,10 +15,13 @@
 - `recall_network_cooldown_seconds=0` 时清除 embedding 和 rerank 已有的冷却窗口、超时计数与告警状态，热更新后无需等待旧窗口到期即可恢复请求。
 - 客户端超时（含重试耗尽后包装的超时）与读侧预算超时共用连续两次门槛；重试包装的 HTTP 429 同样使用不超过 10 秒的冷却窗口。
 - embedding 预算从请求启动时计时，与扩选并行；扩选失败或召回被取消时，取消并回收 embedding 任务，同时保留原始异常。
+- embedding 的连续超时计数按请求完成顺序更新，不再受扩选等待时间影响；迟到的 429 不会缩短任一路已生效的较长冷却窗口。
+- 维护页保存冷却值为 0 时立即清除两路状态，即使没有召回穿插，随后重新启用也不会恢复旧窗口；普通正值更新保留活动窗口。
+- 每轮 rerank 固定一次 sigmoid 模式，分数转换与缺项哨兵共用该快照；真实评分与缺项同分时优先保留真实评分项，实际评分项间仍保持稳定顺序。
 - 冷却跳过 / embed 超时 / embed 异常三条早退路径补写 recall_log（`candidates=0` + 可选 `skipped` 字段：`embed_cooldown`/`embed_timeout`/`embed_error`），与既有出口一致。
-- 空 rerank 返回降噪为 info（不带 traceback）；真正的客户端异常保留 `exc_info=True`。
+- 空 rerank 返回降噪为 info（不带 traceback）；客户端超时记录 warning、不带 traceback，其他客户端异常保留 `exc_info=True`。
 - `_TRANSPORT_EXCS` 收窄为连接/读写/超时类，排除纯解析错误（`httpx.DecodingError` 不再误冷却）；`_cooldown_warned` 更名 `_embed_cooldown_warned`。
-- 文档统一：阈值作用对象（含混合检索 RRF 降级序不套用）、冷却触发条件（超时连续 2 次/显式不可达立即）、429 短窗口（≤10s）、冷却为进程级全局、部分返回哨兵行会被阈值过滤。
+- 文档统一：阈值作用对象（含混合检索 RRF 降级序不套用）、冷却触发条件（超时连续 2 次/显式不可达立即）、429 短窗口（≤10s）。冷却为插件内核实例级，跨该实例全部会话共享，重载或重启后重置，独立实例不共享；部分返回哨兵行仅在正阈值下被过滤。
 - `requirements-dev.txt` 补 `httpx`（CI 逐文件直跑测试需要；运行时由 KiraAI 核心提供）。
 
 ## v1.18.7 (2026-12-04)

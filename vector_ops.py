@@ -21,12 +21,13 @@ the cooldown fields on memory_kernel):
     exhaustion) count as upstream unreachable; everything else counts as a
     single-request problem and does not cool down. Threshold and window
     tiers: a single timeout only affects that round (long queries are
-    common), and two consecutive timeouts enter global cooldown (streak
+    common), and two consecutive timeouts enter kernel-wide cooldown (streak
     counting lives in the kernel); an explicit non-timeout upstream failure
     cools down immediately; 429 uses a shorter window (see
-    ``cooldown_seconds_for``). The cooldown is process-global: once one
-    session trips it, recall for every session skips the same call for the
-    whole window. A cooldown of 0 disables the mechanism entirely.
+    ``cooldown_seconds_for``). Cooldown belongs to the plugin's kernel
+    instance: once one session trips it, every session using that kernel
+    skips the same call for the whole window. Independent kernels do not
+    share state; reloads and restarts reset it. A cooldown of 0 disables it.
 """
 
 from __future__ import annotations

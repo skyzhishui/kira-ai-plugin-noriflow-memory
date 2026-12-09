@@ -199,8 +199,9 @@ class LocalMemoryConfig(BaseModel):
         "相似度（0~1），低于此值过滤；0=不过滤（默认）。宿主 "
         "SiliconFlow/Bailian 的 rerank 返回 relevance_score（0~1，非 raw "
         "logits），默认原样透传。开启 rerank_sigmoid_enabled 后对分数做 "
-        "sigmoid：若后端返回 0~1，归一化后可达区间仅 0.5~0.731——阈值 ≤0.5 "
-        "等于不过滤、>0.731 过滤全部；旧 logit 口径阈值需换算（v→sigmoid(v)，"
+        "sigmoid：若后端返回 0~1，实际评分范围为 0.5~sigmoid(1)（上界约 "
+        "0.731059）；阈值 ≤0.5 不过滤实际评分项，超过 sigmoid(1) 过滤全部实际评分项；"
+        "缺项哨兵为 0.0，正阈值过滤缺项，0 关闭过滤。旧 logit 口径阈值需换算（v→sigmoid(v)，"
         "如 0.1→0.525、0.3→0.574）。混合检索降级序的 RRF 相对分不套用本阈值",
     )
     recall_max_tokens: int = Field(
@@ -288,7 +289,9 @@ class LocalMemoryConfig(BaseModel):
         description="rerank 分数 sigmoid 归一化开关：默认关闭，分数原样透传"
         "（宿主 SiliconFlow/Bailian 返回 relevance_score 0~1）；开启后对每个"
         "返回分数做 sigmoid，便于沿用旧 logit 口径的绝对阈值，但若后端本就返回 "
-        "0~1 则可达区间压缩为 0.5~0.731（阈值 ≤0.5 等于不过滤、>0.731 过滤全部）",
+        "0~1 则实际评分范围压缩为 0.5~sigmoid(1)（上界约 0.731059）；"
+        "阈值 ≤0.5 不过滤实际评分项，超过 sigmoid(1) 过滤全部实际评分项；"
+        "缺项哨兵为 0.0，正阈值过滤缺项，0 关闭过滤",
     )
     # ---- Read-side network budget (recall critical path; the write path is
     # unaffected) ----
@@ -312,8 +315,8 @@ class LocalMemoryConfig(BaseModel):
         description="读侧网络故障冷却（秒）：embedding/rerank 超时连续 2 次、或"
         "显式上游不可达（连接/5xx/429）立即，进入该窗口后直接跳过对应调用"
         "（embedding 跳过=本轮召回空；rerank 跳过=纯向量序），避免上游持续"
-        "不可用时每轮重复付超时代价；429 用更短窗口（≤10s）。冷却为进程级"
-        "全局：一个会话触发后所有会话的召回同时跳过。0=关闭冷却；普通 "
+        "不可用时每轮重复付超时代价；429 用更短窗口（≤10s）。冷却为插件内核"
+        "实例级：跨该实例全部会话共享，重载或重启后重置，独立实例不共享。0=关闭冷却；普通 "
         "4xx/500 不进入冷却",
     )
 

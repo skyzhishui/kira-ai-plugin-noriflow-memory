@@ -5384,6 +5384,11 @@ class NoriflowMemoryPlugin(BasePlugin):
         #    immediately; validated already passed model checks, safe to set)
         for name in config_web.config_schema():
             setattr(self._config, name, getattr(result["validated"], name))
+        if (
+            "recall_network_cooldown_seconds" in changed
+            and self._memory_kernel is not None
+        ):
+            self._memory_kernel.clear_disabled_network_cooldown()
         # After a timezone change, invalidate both the kernel and persona
         # timezone caches: they never invalidate after first resolution
         # (shared by relative time labels / idempotency-key date bucketing /

@@ -240,6 +240,7 @@ class _RecallDB:
     def __init__(self, rows) -> None:
         self.rows = rows
         self.search_calls = 0
+        self.expansion_calls = 0
         self.insert_calls = 0
 
     async def search_chat_summaries(self, **kwargs):
@@ -247,6 +248,7 @@ class _RecallDB:
         return list(self.rows)
 
     async def fetch_recent_session_participants(self, **kwargs):
+        self.expansion_calls += 1
         return []
 
     async def reinforce_summaries(self, doc_ids) -> None:
@@ -274,10 +276,12 @@ def _row(doc_id: str, relevance: float, occurred_at=None, rrf=None) -> dict:
     return row
 
 
-def _kernel(db, *, embedding=None, rerank=None, **cfg_over) -> LocalMemoryKernel:
+def _kernel(
+    db, *, embedding=None, rerank=None, kernel_cls=LocalMemoryKernel, **cfg_over
+) -> LocalMemoryKernel:
     cfg_over.setdefault("recall_time_label_mode", "relative")
     config = LocalMemoryConfig(dsn="postgresql://stub", **cfg_over)
-    kernel = LocalMemoryKernel(
+    kernel = kernel_cls(
         db=db,
         embedding_service=embedding or _StubEmbedding(),
         circuit_breaker=_FakeBreaker(failure_threshold=5, recovery_seconds=1.0),
@@ -324,6 +328,45 @@ async def test_invoke_rerank_passthrough_mode() -> None:
     kernel = _kernel(_RecallDB([]), rerank=rerank)  # default off
     scores = dict(await kernel._invoke_rerank("Q", ["a", "b"]))
     assert scores == {0: 0.1, 1: 0.9}
+
+
+async def test_rerank_sigmoid_mode_is_snapshotted_before_request() -> None:
+    for initial_mode in (False, True):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class GatedRerank(_ListRerank):
+            async def rerank(self, query, documents, top_k=10):
+                started.set()
+                await release.wait()
+                return await super().rerank(query, documents, top_k)
+
+        db = _RecallDB([_row("A", 0.9), _row("B", 0.8)])
+        kernel = _kernel(
+            db, rerank=GatedRerank([(0, 0.5)]), rerank_sigmoid_enabled=initial_mode
+        )
+        search = asyncio.create_task(kernel.search(query="Q", top_k=2, session_id="s1"))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            kernel.config.rerank_sigmoid_enabled = not initial_mode
+        finally:
+            release.set()
+            first = await search
+
+        expected = {False: [0.5, -1.0], True: [_sigmoid(0.5), 0.0]}
+        assert [item.score for item in first] == expected[initial_mode]
+        second = await kernel.search(query="Q", top_k=2, session_id="s1")
+        assert [item.score for item in second] == expected[not initial_mode]
+
+
+async def test_rerank_real_zero_wins_tie_with_missing_score() -> None:
+    db = _RecallDB([_row("missing", 0.9), _row("first", 0.8), _row("second", 0.7)])
+    kernel = _kernel(
+        db, rerank=_ListRerank([(2, -1000.0), (1, -1000.0)]),
+        rerank_sigmoid_enabled=True, recall_relevance_threshold=0.0,
+    )
+    items = await kernel.search(query="Q", top_k=1, session_id="s1")
+    assert [(item.content, item.score) for item in items] == [("内容-first", 0.0)]
 
 
 # ----------------------------------------------------------------------
@@ -509,6 +552,72 @@ async def test_embed_timeout_success_timeout_no_cooldown() -> None:
     # The success reset the streak, so the third (timeout) is not consecutive
     assert kernel._embed_down_until == 0.0
     assert emb.calls == 3
+
+
+async def test_embed_streak_follows_completion_despite_blocked_expansion() -> None:
+    async def exercise(*, first_times_out: bool) -> None:
+        release_expansion = asyncio.Event()
+        first_streak_updated = asyncio.Event()
+        watch_streak = False
+
+        class ObservedKernel(LocalMemoryKernel):
+            def __setattr__(self, name, value):
+                super().__setattr__(name, value)
+                if watch_streak and name == "_embed_timeout_streak":
+                    first_streak_updated.set()
+
+        class ScriptedEmbedding(_StubEmbedding):
+            async def embed_one(self, text):
+                self.calls += 1
+                if text != ("B" if first_times_out else "A"):
+                    raise asyncio.TimeoutError
+                return [0.1]
+
+        emb = ScriptedEmbedding()
+        kernel = _kernel(
+            _RecallDB([_row("A", 0.9)]), embedding=emb, kernel_cls=ObservedKernel
+        )
+
+        async def expand(scope, session_id, platform):
+            if session_id == "A":
+                # Observe A's streak update while its search is blocked here.
+                await release_expansion.wait()
+            return [], []
+
+        kernel._derive_expanded_users = expand
+
+        async def search(session_id):
+            return await kernel.search(query=session_id, top_k=1, session_id=session_id)
+
+        watch_streak = True
+        delayed = asyncio.create_task(search("A"))
+        try:
+            await asyncio.wait_for(first_streak_updated.wait(), 2)
+            watch_streak = False
+            assert not delayed.done()
+            assert kernel._embed_timeout_streak == int(first_times_out)
+            assert bool(await search("B")) is first_times_out
+            if first_times_out:
+                assert await search("C") == []
+        finally:
+            release_expansion.set()
+            delayed_items = await delayed
+        assert bool(delayed_items) is not first_times_out
+        assert kernel._embed_down_until == 0.0
+        assert kernel._embed_timeout_streak == 1
+
+        # Either sequence ended with one genuine timeout. The next timeout
+        # must trip the window, and the following search must not call embed.
+        assert await search("D") == []
+        assert kernel._embed_down_until > 0.0
+        assert kernel._embed_timeout_streak == 0
+        calls = emb.calls
+        assert await search("E") == []
+        assert emb.calls == calls
+
+    # Timeout, success, timeout; then success, timeout with success read late.
+    for first_times_out in (True, False):
+        await exercise(first_times_out=first_times_out)
 
 
 async def test_rerank_timeout_success_timeout_no_cooldown() -> None:
@@ -733,17 +842,19 @@ async def test_cooldown_skips_db_and_write_still_embeds() -> None:
     await kernel.search(query="Q", top_k=5, session_id="s1")  # t1
     await kernel.search(query="Q", top_k=5, session_id="s1")  # trip
     assert kernel._embed_down_until > 0.0
-    db.search_calls = 0
-    emb.calls = 0
+    db_reads = (db.search_calls, db.expansion_calls)
+    assert db_reads == (0, 2)  # Expansion was exercised before cooling.
+    embed_calls = emb.calls
     assert await kernel.search(query="Q", top_k=5, session_id="s1") == []
-    assert db.search_calls == 0  # no DB query during cooldown
+    assert (db.search_calls, db.expansion_calls) == db_reads
+    assert emb.calls == embed_calls
 
     # Write path keeps embedding during a read cooldown.
     doc_id = await kernel.ingest(
         "hello", session_id="s1", user_id="123", platform="test"
     )
     assert doc_id
-    assert emb.calls == 1  # embed_one ran for the write
+    assert emb.calls == embed_calls + 1  # embed_one ran for the write
     assert db.insert_calls == 1
 
 
@@ -935,6 +1046,59 @@ async def test_rerank_429_cools_down_immediately() -> None:
     assert rerank.calls == 1
 
 
+async def test_late_429_keeps_existing_503_deadline() -> None:
+    for lane in ("embed", "rerank"):
+        started = {query: asyncio.Event() for query in ("503", "429")}
+        release = {query: asyncio.Event() for query in started}
+
+        class GatedErrors(_StubEmbedding):
+            async def embed_one(self, text):
+                self.calls += 1
+                if text in started:
+                    started[text].set()
+                    await release[text].wait()
+                status = 429 if text == "standalone" else int(text)
+                request = httpx.Request("POST", "https://example.invalid")
+                response = httpx.Response(status, request=request)
+                raise httpx.HTTPStatusError("upstream", request=request, response=response)
+
+            async def rerank(self, query, documents, top_k=10):
+                return await self.embed_one(query)
+
+        errors = GatedErrors()
+        options = {"embedding" if lane == "embed" else "rerank": errors}
+        kernel = _kernel(_RecallDB([_row("A", 0.9)]), **options)
+        deadline_field = f"_{lane}_down_until"
+
+        async def search(query):
+            return await kernel.search(query=query, top_k=1, session_id="s1")
+
+        pending = {query: asyncio.create_task(search(query)) for query in started}
+        try:
+            for event in started.values():
+                await asyncio.wait_for(event.wait(), 2)
+            release["503"].set()
+            await pending["503"]
+            deadline = getattr(kernel, deadline_field)
+            assert deadline - time.monotonic() > 10.0
+
+            release["429"].set()
+            await pending["429"]
+            assert getattr(kernel, deadline_field) == deadline
+        finally:
+            for event in release.values():
+                event.set()
+            await asyncio.gather(*pending.values())
+
+        calls = errors.calls
+        await search("standalone")  # still cooling from the 503
+        assert errors.calls == calls
+        setattr(kernel, deadline_field, time.monotonic() - 1)
+        await search("standalone")
+        assert errors.calls == calls + 1
+        assert 0.0 < getattr(kernel, deadline_field) - time.monotonic() <= 10.0
+
+
 # ----------------------------------------------------------------------
 # exception classification helpers
 # ----------------------------------------------------------------------
@@ -1105,6 +1269,8 @@ async def test_kira_embedding_client_empty_raises() -> None:
 async def _run_async_tests() -> None:
     await test_invoke_rerank_sigmoid_mode()
     await test_invoke_rerank_passthrough_mode()
+    await test_rerank_sigmoid_mode_is_snapshotted_before_request()
+    await test_rerank_real_zero_wins_tie_with_missing_score()
     await test_invoke_rerank_rejects_non_finite_scores()
     await test_invoke_rerank_rejects_bad_index()
     await test_invoke_rerank_bad_result_fails_open_in_search()
@@ -1117,6 +1283,7 @@ async def _run_async_tests() -> None:
     await test_sentinel_not_boosted_by_decay_off()
     await test_sentinel_not_boosted_by_decay_on()
     await test_embed_timeout_success_timeout_no_cooldown()
+    await test_embed_streak_follows_completion_despite_blocked_expansion()
     await test_rerank_timeout_success_timeout_no_cooldown()
     await test_embed_non_network_error_does_not_cool()
     await test_embed_window_expires_and_rewarns()
@@ -1137,6 +1304,7 @@ async def _run_async_tests() -> None:
     await test_embed_timeout_skips_recall_then_cools_down()
     await test_rerank_500_does_not_cool_down()
     await test_rerank_429_cools_down_immediately()
+    await test_late_429_keeps_existing_503_deadline()
     await test_embed_client_timeouts_follow_consecutive_gate()
     await test_rerank_client_timeouts_follow_consecutive_gate()
     await test_embed_query_reraises_unreachable()
