@@ -195,7 +195,14 @@ class LocalMemoryConfig(BaseModel):
         default=0.0,
         ge=0.0,
         le=1.0,
-        description="召回相关度阈值（rerank 分数或 cosine 相似度低于此值过滤，0=不过滤，对齐现有配置）",
+        description="召回相关度阈值：作用于 rerank 分数或退化路径的 cosine "
+        "相似度（0~1），低于此值过滤；0=不过滤（默认）。宿主 "
+        "SiliconFlow/Bailian 的 rerank 返回 relevance_score（0~1，非 raw "
+        "logits），默认原样透传。开启 rerank_sigmoid_enabled 后对分数做 "
+        "sigmoid：若后端返回 0~1，实际评分范围为 0.5~sigmoid(1)（上界约 "
+        "0.731059）；阈值 ≤0.5 不过滤实际评分项，超过 sigmoid(1) 过滤全部实际评分项；"
+        "缺项哨兵为 0.0，正阈值过滤缺项，0 关闭过滤。旧 logit 口径阈值需换算（v→sigmoid(v)，"
+        "如 0.1→0.525、0.3→0.574）。混合检索降级序的 RRF 相对分不套用本阈值",
     )
     recall_max_tokens: int = Field(
         default=2048,
@@ -277,6 +284,41 @@ class LocalMemoryConfig(BaseModel):
     )
     rerank_enabled: bool = Field(default=True, description="是否启用重排序（需 model_config [rerank]）")
     rerank_candidates: int = Field(default=50, ge=1, description="进入重排序的向量候选数")
+    rerank_sigmoid_enabled: bool = Field(
+        default=False,
+        description="rerank 分数 sigmoid 归一化开关：默认关闭，分数原样透传"
+        "（宿主 SiliconFlow/Bailian 返回 relevance_score 0~1）；开启后对每个"
+        "返回分数做 sigmoid，便于沿用旧 logit 口径的绝对阈值，但若后端本就返回 "
+        "0~1 则实际评分范围压缩为 0.5~sigmoid(1)（上界约 0.731059）；"
+        "阈值 ≤0.5 不过滤实际评分项，超过 sigmoid(1) 过滤全部实际评分项；"
+        "缺项哨兵为 0.0，正阈值过滤缺项，0 关闭过滤",
+    )
+    # ---- Read-side network budget (recall critical path; the write path is
+    # unaffected) ----
+    recall_embed_timeout_ms: int = Field(
+        default=2000,
+        ge=100,
+        description="读侧 query 向量化硬超时（毫秒）：仅召回路径生效，超时即放弃"
+        "本轮召回（fail-open 返回空），不受底层客户端长超时约束；写链路的 "
+        "retain/补算仍走客户端完整重试。单次超时只影响本轮（长 query 常见），"
+        "连续 2 次才进入冷却；429 用更短冷却窗口",
+    )
+    recall_rerank_timeout_ms: int = Field(
+        default=3000,
+        ge=100,
+        description="读侧重排序硬超时（毫秒）：超时退化为纯向量序（不返回空），"
+        "掐掉上游抖动时的长尾；同样连续 2 次超时才进入冷却",
+    )
+    recall_network_cooldown_seconds: float = Field(
+        default=60.0,
+        ge=0.0,
+        description="读侧网络故障冷却（秒）：embedding/rerank 超时连续 2 次、或"
+        "显式上游不可达（连接/5xx/429）立即，进入该窗口后直接跳过对应调用"
+        "（embedding 跳过=本轮召回空；rerank 跳过=纯向量序），避免上游持续"
+        "不可用时每轮重复付超时代价；429 用更短窗口（≤10s）。冷却为插件内核"
+        "实例级：跨该实例全部会话共享，重载或重启后重置，独立实例不共享。0=关闭冷却；普通 "
+        "4xx/500 不进入冷却",
+    )
 
     # ---- Recall quality tuning (expansion / recent-range exclusion /
     # dedup / time labeling, synced from upstream nori) ----

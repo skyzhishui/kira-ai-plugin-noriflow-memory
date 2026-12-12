@@ -4020,10 +4020,12 @@ class TestRecallEmbedGuard(unittest.TestCase):
     def test_derive_failure_cancels_inflight_embed(self):
         class SlowEmbedding:
             def __init__(self):
+                self.started = asyncio.Event()
                 self.cancelled = False
 
             async def embed_one(self, text):
                 try:
+                    self.started.set()
                     await asyncio.sleep(30)  # simulate an in-flight HTTP call
                     return [0.1]
                 except asyncio.CancelledError:
@@ -4040,7 +4042,8 @@ class TestRecallEmbedGuard(unittest.TestCase):
         )
 
         async def boom(*args, **kwargs):
-            await asyncio.sleep(0)  # yield one tick so embed_task starts
+            # Wait for the request itself, not just its timeout wrapper.
+            await asyncio.wait_for(emb.started.wait(), timeout=2)
             raise RuntimeError("扩选查询失败（测试注入）")
 
         kernel._derive_expanded_users = boom

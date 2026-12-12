@@ -10,6 +10,24 @@ Design (see dev plan section 9.1):
   memory_fact_cluster) plus a search_text tokenization pass and backfills;
 - server side: reuses the KiraAI provider system default_embedding (OpenAI
   compatible /v1/embeddings; dimension validated by plugin config embedding_dims).
+
+Network cooldown policy (shared by the read-side recall / rerank calls, see
+the cooldown fields on memory_kernel):
+    Cooldown only targets upstreams that are unreachable or timing out; a
+    4xx / parse / programming error on a single query only affects that
+    round. The judgment is centralized in ``is_upstream_unreachable``:
+    transport-layer exceptions (connect/read/write/timeout), asyncio timeout,
+    429/502/503/504 (including the wrapped exception after client retry
+    exhaustion) count as upstream unreachable; everything else counts as a
+    single-request problem and does not cool down. Threshold and window
+    tiers: a single timeout only affects that round (long queries are
+    common), and two consecutive timeouts enter kernel-wide cooldown (streak
+    counting lives in the kernel); an explicit non-timeout upstream failure
+    cools down immediately; 429 uses a shorter window (see
+    ``cooldown_seconds_for``). Cooldown belongs to the plugin's kernel
+    instance: once one session trips it, every session using that kernel
+    skips the same call for the whole window. Independent kernels do not
+    share state; reloads and restarts reset it. A cooldown of 0 disables it.
 """
 
 from __future__ import annotations
@@ -18,6 +36,8 @@ from core.logging_manager import get_logger
 
 import asyncio
 from typing import TYPE_CHECKING, Optional
+
+import httpx
 
 from .config import LocalMemoryConfig
 from .db import (
@@ -32,6 +52,73 @@ if TYPE_CHECKING:
     from .clients import KiraEmbeddingClient
 
 logger = get_logger("noriflow_memory.vector", "cyan")
+
+_TIMEOUT_EXCS = (asyncio.TimeoutError, httpx.TimeoutException)
+
+# Transport-layer exceptions meaning the upstream is unreachable. Deliberately
+# narrowed (instead of the whole httpx.TransportError): httpx.DecodingError is
+# a pure response-parse failure (a subclass of RequestError / historically of
+# TransportError) and must NOT cool down, matching the module header policy.
+_TRANSPORT_EXCS: tuple[type[BaseException], ...] = (
+    *_TIMEOUT_EXCS,
+    httpx.NetworkError,        # connect/read/write/close errors
+    httpx.RemoteProtocolError,  # peer closed the connection mid-response
+    httpx.ProxyError,
+)
+
+
+def _unwrap_retry_error(exc: BaseException) -> BaseException:
+    # Only the bare HTTPError is the retry-exhaustion wrapper.
+    if type(exc) is httpx.HTTPError:
+        seen: set[int] = set()
+        while type(exc) is httpx.HTTPError and exc.__cause__ is not None:
+            if id(exc) in seen:
+                break
+            seen.add(id(exc))
+            exc = exc.__cause__
+    return exc
+
+
+def is_upstream_timeout(exc: BaseException) -> bool:
+    """Whether the local budget or the upstream client timed out."""
+    return isinstance(_unwrap_retry_error(exc), _TIMEOUT_EXCS)
+
+
+def is_upstream_unreachable(exc: BaseException) -> bool:
+    """Whether the exception means "upstream unreachable" (the only trigger for
+    network cooldown).
+
+    - transport-layer (connect/read/write/protocol/timeout) and asyncio
+      timeout -> True;
+    - HTTPStatusError 429 / 502 / 503 / 504 -> True (rate limit or gateway
+      unavailable);
+    - a bare ``httpx.HTTPError`` raised after client retry exhaustion -> walk
+      ``__cause__``;
+    - everything else (4xx parameter/auth errors, ValueError/TypeError and
+      other parse/programming errors) -> False.
+    """
+    exc = _unwrap_retry_error(exc)
+    if isinstance(exc, _TRANSPORT_EXCS):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        # 429/502/503/504 = rate limit or gateway unavailable (an upstream-wide
+        # problem). 500 does not cool down: many compatible gateways answer a
+        # single over-long/unsupported query with 500 instead of 400, and
+        # cooling down on it would stall recall for every session because of
+        # one bad query.
+        return code == 429 or code in (502, 503, 504)
+    return False
+
+
+def cooldown_seconds_for(exc: BaseException, base_seconds: float) -> float:
+    """Cooldown window tiering: 429 rate limit uses a shorter window (transient
+    congestion); transport/timeout uses the full window (the upstream may
+    genuinely be unreachable). A base of 0 disables cooldown (returns 0)."""
+    exc = _unwrap_retry_error(exc)
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
+        return min(base_seconds, 10.0)
+    return base_seconds
 
 
 class EmbeddingService:
@@ -79,6 +166,35 @@ class EmbeddingService:
             vec = await self.client.embed(text)
         except Exception:
             logger.warning("embedding 计算失败（行内向量置 NULL，待补算）", exc_info=True)
+            return None
+        return self._validate(vec)
+
+    async def embed_query(self, text: str) -> list[float] | None:
+        """Read-side single query vectorization (used only by recall).
+
+        Return contract (lets the kernel distinguish the cooldown scope, see
+        the module header "Network cooldown policy"):
+        - upstream unreachable (``is_upstream_unreachable``): **re-raise as-is**
+          so the kernel can enter its cooldown window;
+        - a single query's 4xx / parse / programming error: log a warning and
+          return None (skip only this round).
+
+        Recall sits on the user-message reply critical path; the write-side
+        ``embed_one`` / ``embed_batch`` keep the full fail-open semantics (any
+        failure returns None and never raises) so retain/backfill are
+        unaffected.
+        """
+        if self.client is None or not text.strip():
+            return None
+        try:
+            vec = await self.client.embed(text)
+        except Exception as exc:
+            if is_upstream_unreachable(exc):
+                raise
+            logger.warning(
+                "recall query 向量化失败（单条非网络错误，仅本轮跳过召回，不冷却）",
+                exc_info=True,
+            )
             return None
         return self._validate(vec)
 

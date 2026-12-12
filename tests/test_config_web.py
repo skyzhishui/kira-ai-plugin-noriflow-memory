@@ -15,6 +15,7 @@ import importlib.util
 import json
 import sys
 import tempfile
+import time
 try:
     import tomllib  # noqa: F401  # placeholder kept for parity with the upstream nori tests (this side stores config as json)
 except ModuleNotFoundError:  # Python 3.10 has no stdlib tomllib; tomli ships via requirements.txt
@@ -358,6 +359,9 @@ class TestConfigApi(unittest.TestCase):
             loop.run_until_complete(inst.initialize())
 
             async def _stop():
+                if inst._retain_sweep_task is not None:
+                    inst._retain_sweep_task.cancel()
+                    await asyncio.gather(inst._retain_sweep_task, return_exceptions=True)
                 if inst._backfill_task is not None:
                     await inst._backfill_task.stop()
                 if inst._merge_agent is not None:
@@ -419,6 +423,46 @@ class TestConfigApi(unittest.TestCase):
         host_now = dict(inst.ctx.plugin_mgr.get_plugin_config("kira-ai-plugin-noriflow-memory"))
         r = asyncio.run(inst.api_memory_config_put({"values": host_now}))
         self.assertFalse(r["saved"])
+
+    def test_put_disabling_network_cooldown_clears_both_lanes_immediately(self):
+        field = "recall_network_cooldown_seconds"
+        inst = self._make_inst({"dsn": "postgres://u:p@h/db", field: 60})
+        kernel = inst._memory_kernel
+        deadline = time.monotonic() + 60.0
+        kernel._embed_down_until = kernel._rerank_down_until = deadline
+        kernel._embed_timeout_streak = kernel._rerank_timeout_streak = 1
+        kernel._embed_cooldown_warned = kernel._rerank_cooldown_warned = True
+
+        def state():
+            return (
+                kernel._embed_down_until, kernel._rerank_down_until,
+                kernel._embed_timeout_streak, kernel._rerank_timeout_streak,
+                kernel._embed_cooldown_warned, kernel._rerank_cooldown_warned,
+            )
+
+        async def save(seconds):
+            result = await inst.api_memory_config_put({"values": {field: seconds}})
+            self.assertTrue(result["saved"])
+            self.assertNotIn("persistence_error", result)
+            self.assertEqual(kernel.config.recall_network_cooldown_seconds, seconds)
+
+        async def exercise():
+            await save(45)
+            self.assertEqual(state(), (deadline, deadline, 1, 1, True, True))
+            cleared = (0.0, 0.0, 0, 0, False, False)
+            await save(0)
+            self.assertEqual(state(), cleared)
+            # No search runs between the two saves.
+            await save(60)
+            self.assertEqual(state(), cleared)
+
+        try:
+            sys.modules["core.plugin.manager"].PLUGIN_CONFIG_DIR = Path(
+                self._tmp_config_dir.name
+            )
+            asyncio.run(exercise())
+        finally:
+            sys.modules.pop("core.plugin.manager", None)
 
     def test_import_previews_read_separate_source_history(self):
         file_marker = {"source_path": self._tmp_config_dir.name, "summary_rows": 3}
