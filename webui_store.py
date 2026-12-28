@@ -13,9 +13,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import HTTPException
-
 from core.logging_manager import get_logger
+from fastapi import HTTPException
 
 from .alias_store import is_placeholder_name
 from .db import (

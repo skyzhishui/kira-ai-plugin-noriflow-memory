@@ -455,8 +455,7 @@ class LocalPersonaService:
         for category, title, _ in _SECTION_ORDER:
             items = sections.get(category, [])
             if category in _TIME_LABELED_CATEGORIES:
-                lines = [f"- {s}{l}" if (l := _label(ts)) else f"- {s}"
-                    for s, ts in items
+                lines = [f"- {s}{_label(ts)}" for s, ts in items
                 ] or [f"- {_EMPTY_ITEM}"]
             else:
                 lines = [f"- {s}" for s, _ in items] or [f"- {_EMPTY_ITEM}"]
@@ -467,7 +466,7 @@ class LocalPersonaService:
                     + f"- {'、'.join(alias_names[:_ALIAS_NAMES_LIMIT])}"
                 )
         uncertain_lines = [
-            f"- {s}{l}" if (l := _label(ts)) else f"- {s}" for s, ts in uncertain
+            f"- {s}{_label(ts)}" for s, ts in uncertain
         ] or [f"- {_EMPTY_ITEM}"]
         parts.append(f"## {_UNCERTAIN_TITLE}\n" + "\n".join(uncertain_lines))
         return "\n\n".join(parts)

@@ -19,6 +19,7 @@ Does not depend on a KiraAI process; LLM encoding/vector retrieval are out of sc
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -171,10 +172,8 @@ async def main() -> int:
         results.append(("画像拼装", False, str(exc)))
 
     # Cleanup: close the connection pool
-    try:
+    with contextlib.suppress(Exception):
         await db.close()
-    except Exception:
-        pass
 
     # Envelope format smoke check (no DB dependency)
     line = envelope_mod.format_history_message(

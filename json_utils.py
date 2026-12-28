@@ -14,7 +14,6 @@ import re
 from typing import Any
 
 import json_repair
-
 from core.logging_manager import get_logger
 
 logger = get_logger("noriflow_memory.json", "cyan")

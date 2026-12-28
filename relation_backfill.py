@@ -42,6 +42,7 @@ new-row inserts still count 1; reruns have zero side effects on the data.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -472,11 +473,8 @@ class RelationBackfill:
         by_id = {int(c["id"]): c for c in batch}
         # Batch dictionary: directory names hit by statement substring
         # matching (bot included) — keeps the prompt bounded
-        names: list[str] = []
         statements = [str(c["canonical_statement"] or "") for c in batch]
-        for name in directory:
-            if any(name in s for s in statements):
-                names.append(name)
+        names = [name for name in directory if any(name in s for s in statements)]
         if not names:
             return 0, 0
         batch_entries = {n: directory[n] for n in sorted(names)}
@@ -705,9 +703,7 @@ class BackfillController:
         task = self._task
         if task is not None and not task.done():
             task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
-            except (asyncio.CancelledError, Exception):
-                pass
         self._task = None
         self.state = self._fresh_state()

@@ -335,7 +335,7 @@ async def test_rerank_sigmoid_mode_is_snapshotted_before_request() -> None:
         release = asyncio.Event()
 
         class GatedRerank(_ListRerank):
-            async def rerank(self, query, documents, top_k=10):
+            async def rerank(self, query, documents, top_k=10, *, started=started, release=release):
                 started.set()
                 await release.wait()
                 return await super().rerank(query, documents, top_k)
@@ -1069,7 +1069,7 @@ async def test_late_429_keeps_existing_503_deadline() -> None:
         release = {query: asyncio.Event() for query in started}
 
         class GatedErrors(_StubEmbedding):
-            async def embed_one(self, text):
+            async def embed_one(self, text, *, started=started, release=release):
                 self.calls += 1
                 if text in started:
                     started[text].set()
@@ -1087,7 +1087,7 @@ async def test_late_429_keeps_existing_503_deadline() -> None:
         kernel = _kernel(_RecallDB([_row("A", 0.9)]), **options)
         deadline_field = f"_{lane}_down_until"
 
-        async def search(query):
+        async def search(query, kernel=kernel):
             return await kernel.search(query=query, top_k=1, session_id="s1")
 
         pending = {query: asyncio.create_task(search(query)) for query in started}

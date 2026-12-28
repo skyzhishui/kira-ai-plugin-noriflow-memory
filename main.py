@@ -47,6 +47,7 @@ WebUI plugin config.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import json
 import math
@@ -56,9 +57,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-
-from fastapi import Body, HTTPException
-from pydantic import ValidationError
 
 from core.chat.message_elements import At, Reply, Text
 from core.plugin import (
@@ -71,6 +69,8 @@ from core.plugin import (
     register,
 )
 from core.prompt_manager import Prompt
+from fastapi import HTTPException
+from pydantic import ValidationError
 
 from . import config_web, webui_store
 from .alias_store import build_alias_rows
@@ -1232,10 +1232,8 @@ class NoriflowMemoryPlugin(BasePlugin):
         if self._mem_handler is not None:
             bus = getattr(self.ctx, "event_bus", None)
             if bus is not None:
-                try:
+                with contextlib.suppress(ValueError, KeyError):
                     bus.unsubscribe("session_memory_updated", self._mem_handler)
-                except (ValueError, KeyError):
-                    pass
             self._mem_handler = None
         # Stop the batching sweep first: keep the sweep from scheduling new
         # tasks during flush
@@ -2168,9 +2166,8 @@ class NoriflowMemoryPlugin(BasePlugin):
             if not line.uid or line.uid == self._bot_user_id:
                 continue
             ts = line.timestamp or now
-            for name in (line.nickname, line.cardname):
-                if name:
-                    raw.append((line.platform, line.uid, name, ts))
+            raw.extend((line.platform, line.uid, name, ts)
+                       for name in (line.nickname, line.cardname) if name)
         if not raw:
             return
         try:
@@ -2678,10 +2675,8 @@ class NoriflowMemoryPlugin(BasePlugin):
         states = self._retain_inflight.get(sid)
         if not states:
             return
-        try:
+        with contextlib.suppress(ValueError):
             states.remove(state)
-        except ValueError:
-            pass
         if not states:
             self._retain_inflight.pop(sid, None)
 
@@ -3496,7 +3491,6 @@ class NoriflowMemoryPlugin(BasePlugin):
                     "SELECT session_key,payload,updated_at FROM memory_retain_pending "
                     "ORDER BY updated_at ASC"
                 )
-            now = time.time()
             for row in rows:
                 # The whole per-row processing is inside try: if merging /
                 # age computation / key reads raise, only **this row** is
@@ -3710,14 +3704,11 @@ class NoriflowMemoryPlugin(BasePlugin):
         """Extract plain text from a message chain (Text elements only)."""
         if chain is None:
             return ""
-        parts: list[str] = []
         try:
             elements = list(chain)
         except TypeError:
             elements = list(getattr(chain, "chain", None) or [])
-        for ele in elements:
-            if isinstance(ele, Text):
-                parts.append(getattr(ele, "text", "") or "")
+        parts = [getattr(ele, "text", "") or "" for ele in elements if isinstance(ele, Text)]
         return "".join(parts).strip()
 
     @staticmethod
@@ -4928,7 +4919,7 @@ class NoriflowMemoryPlugin(BasePlugin):
 
     @register.api(method="PUT", path="/memory/clusters/{cluster_id}")
     @guarded
-    async def api_memory_cluster_update(self, cluster_id: int, body: dict = Body(...)):
+    async def api_memory_cluster_update(self, cluster_id: int, body: dict):
         return await webui_store.update_cluster(self._pool_or_503(), cluster_id, body)
 
     @register.api(method="GET", path="/memory/profile/{platform}/{user_id}")
@@ -5017,7 +5008,7 @@ class NoriflowMemoryPlugin(BasePlugin):
                     self._retain_inflight[sid] = kept
                 else:
                     self._retain_inflight.pop(sid, None)
-            for task, (sid, state) in list(self._retain_task_states.items()):
+            for task, (_, state) in list(self._retain_task_states.items()):
                 if state is not None and self._retain_state_mentions(state, key):
                     task.cancel()
                     cancelled.append(task)
@@ -5160,7 +5151,7 @@ class NoriflowMemoryPlugin(BasePlugin):
 
     @register.api(method="PUT", path="/memory/summaries/{summary_id}")
     @guarded
-    async def api_memory_summary_update(self, summary_id: int, body: dict = Body(...)):
+    async def api_memory_summary_update(self, summary_id: int, body: dict):
         return await webui_store.update_summary(self._pool_or_503(), summary_id, body)
 
     @register.api(method="DELETE", path="/memory/summaries/{summary_id}")
@@ -5184,7 +5175,7 @@ class NoriflowMemoryPlugin(BasePlugin):
 
     @register.api(method="PUT", path="/memory/relations/edges/{edge_id}")
     @guarded
-    async def api_relations_edge_update(self, edge_id: int, body: dict = Body(...)):
+    async def api_relations_edge_update(self, edge_id: int, body: dict):
         return await webui_store.update_relation_edge(
             self._pool_or_503(), edge_id, body
         )
@@ -5305,7 +5296,7 @@ class NoriflowMemoryPlugin(BasePlugin):
 
     @register.api(method="POST", path="/memory/kira_memory/import")
     @guarded
-    async def api_kira_memory_import_run(self, body: dict = Body(None)):
+    async def api_kira_memory_import_run(self, body: dict | None = None):
         """Run the import (source read-only; target idempotent, repeated runs are auto-deduped).
 
         body is optional {"source_path": "..."}; defaults to the inferred host
@@ -5430,7 +5421,7 @@ class NoriflowMemoryPlugin(BasePlugin):
 
     @register.api(method="PUT", path="/memory/config")
     @guarded
-    async def api_memory_config_put(self, body: dict = Body(...)):
+    async def api_memory_config_put(self, body: dict):
         """Save config: validate -> hot-update the runtime instance in place -> sync the host source of truth.
 
         Does not use pm.update_plugin_config (that would re-initialize the

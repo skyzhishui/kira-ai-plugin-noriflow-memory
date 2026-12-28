@@ -987,14 +987,14 @@ class LocalMemoryKernel:
         )
 
         doc_ids: list[str] = []
-        for fact, embedding in zip(facts, vectors):
+        for fact, embedding in zip(facts, vectors, strict=False):
             content_hash = hashlib.md5(fact.statement.encode()).hexdigest()[:12]
             uids = sorted(
                 set([fact.user_id] + [r for r in fact.related_user_ids if r])
             )
             document_id = f"{fact_document_id(uids, session_id, occurred_at)}-{content_hash}"
             ok = await self._guarded(
-                lambda: self.db.insert_persona_fact_raw(
+                lambda fact=fact, embedding=embedding, document_id=document_id: self.db.insert_persona_fact_raw(
                     document_id=document_id,
                     platform=platform,
                     user_id=fact.user_id,
@@ -1759,7 +1759,7 @@ class LocalMemoryKernel:
                             # None on length mismatch).
                             if len(unit) != len(kept_vec):
                                 continue
-                            cosine = sum(a * b for a, b in zip(unit, kept_vec))
+                            cosine = sum(a * b for a, b in zip(unit, kept_vec, strict=True))
                             if cosine >= sim_threshold:
                                 is_dup = True
                                 break
@@ -2306,8 +2306,7 @@ class LocalMemoryKernel:
                 if _resolved:
                     edge[f"{_side}_name"] = _resolved
         lines = [RELATION_HEADER]
-        for edge in selected:
-            lines.append(
+        lines.extend(
                 "- "
                 + relation_statement_line(
                     edge,
@@ -2316,7 +2315,8 @@ class LocalMemoryKernel:
                     bot_nickname=self.bot_nickname,
                     time_qualifier=self._edge_time_qualifier(edge.get("last_seen")),
                 )
-            )
+            for edge in selected
+        )
         section_text = "\n".join(lines)
         if self.persona_service is not None:
             neighbors = neighbor_profile_uids(
@@ -2354,8 +2354,7 @@ class LocalMemoryKernel:
             "图谱命中 session=%s: %s",
             session_id,
             " ".join(
-                "%s:%s->%s(%s)"
-                % (
+                "{}:{}->{}({})".format(
                     e.get("_scenario"),
                     e.get("relation_label"),
                     e.get("subject_uid") if e.get("_scenario") == "C"

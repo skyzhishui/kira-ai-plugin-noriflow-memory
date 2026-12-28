@@ -136,7 +136,7 @@ def _json_list(value: list | None) -> str:
 def _decode_row(row) -> dict:
     """sqlite3.Row -> dict: timestamp/JSON/bool/vector columns restored to
     their asyncpg shapes."""
-    out = {key: row[key] for key in row.keys()}
+    out = dict(row)
     for key in out:
         if key in _TS_COLUMNS:
             out[key] = sqlite_parse_ts(out[key])
@@ -177,7 +177,7 @@ def _cosine(a: list[float], b: list[float]) -> float | None:
     dot = 0.0
     na = 0.0
     nb = 0.0
-    for x, y in zip(a, b):
+    for x, y in zip(a, b, strict=True):
         dot += x * y
         na += x * x
         nb += y * y
@@ -713,10 +713,9 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 for kw in exclude_content_keywords
                 if kw
             ]
-            for pattern in patterns:
-                conds.append(
-                    f"content NOT LIKE {p.add(pattern)} ESCAPE '\\'"
-                )
+            conds.extend(
+                f"content NOT LIKE {p.add(pattern)} ESCAPE '\\'" for pattern in patterns
+            )
 
         if exclude_recent_batches > 0 and session_id:
             sub_where = f"session_id = {p.add(session_id)}"
@@ -2155,7 +2154,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
             )
             for r in rows
         ]
-        mirror = [(p, o, s, l) for (p, s, o, l) in forward]
+        mirror = [(p, o, s, label) for (p, s, o, label) in forward]
         all_keys = forward + mirror
         if not all_keys:
             return set()
@@ -2590,7 +2589,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
         event out of the section. Ranking uses the MAX score of the
         statement's duplicate group (the representative is the latest copy,
         which may be the lower-scored one), matching the PG version."""
-        pairs = list(zip(platforms, user_ids))
+        pairs = list(zip(platforms, user_ids, strict=False))
         async with self.pool.acquire() as conn:
             if not pairs:
                 return {}
@@ -2647,7 +2646,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
         """Uncertain-info rows for paired owner keys, filtered as in the
         single-key version. Keep the newest eligible same-text row before
         applying the time-first limit."""
-        pairs = list(zip(platforms, user_ids))
+        pairs = list(zip(platforms, user_ids, strict=False))
         async with self.pool.acquire() as conn:
             if not pairs:
                 return []
@@ -2688,7 +2687,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
     ) -> str | None:
         """Most recently registered display name across multi-account keys
         (profile header; globally latest across keys)."""
-        pairs = list(zip(platforms, user_ids))
+        pairs = list(zip(platforms, user_ids, strict=False))
         async with self.pool.acquire() as conn:
             if not pairs:
                 return None

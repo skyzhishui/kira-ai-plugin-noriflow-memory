@@ -116,11 +116,11 @@ async def main_async() -> None:
         return row_id
 
     async def _merge_kwargs(fact_id: int) -> dict:
-        return dict(
-            fact_id=fact_id,
-            start_score=3.0, score_cap=10.0,
-            promote_threshold=10.0, recent_promote_threshold=4.0,
-        )
+        return {
+            "fact_id": fact_id,
+            "start_score": 3.0, "score_cap": 10.0,
+            "promote_threshold": 10.0, "recent_promote_threshold": 4.0,
+        }
 
     # ---- memory_write direct-write: upsert -> create -> replace ----
     fid1 = await _raw("小周不吃辣")

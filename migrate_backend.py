@@ -535,15 +535,14 @@ async def _run_migration(
                     r["key"], value, _fmt_ts(r["updated_at"]),
                 )
         print(f"  copied _memory_local_kv: {len(kv_rows)} rows")
-        async with sdb.pool.acquire() as conn:
-            async with conn.transaction():
-                for sid, payload, updated_at in pending_copy:
-                    await conn.execute(
-                        "INSERT INTO memory_retain_pending(session_key,payload,updated_at) "
-                        "VALUES ($1,$2,$3) ON CONFLICT(session_key) DO UPDATE SET "
-                        "updated_at=MAX(memory_retain_pending.updated_at,excluded.updated_at)",
-                        sid, payload, updated_at,
-                    )
+        async with sdb.pool.acquire() as conn, conn.transaction():
+            for sid, payload, updated_at in pending_copy:
+                await conn.execute(
+                    "INSERT INTO memory_retain_pending(session_key,payload,updated_at) "
+                    "VALUES ($1,$2,$3) ON CONFLICT(session_key) DO UPDATE SET "
+                    "updated_at=MAX(memory_retain_pending.updated_at,excluded.updated_at)",
+                    sid, payload, updated_at,
+                )
         copied["memory_retain_pending"] = sum(
             sid not in target_pending for sid, _, _ in pending_copy
         )

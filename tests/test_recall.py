@@ -291,7 +291,7 @@ async def test_dedup_early_stop_at_top_k() -> None:
     # without embeddings the order falls back to relevance; add distinct vectors to exercise the early-stop path
     axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
             [1.0, 1.0, 0.0], [0.0, 1.0, 1.0]]
-    for r, v in zip(rows, axes):
+    for r, v in zip(rows, axes, strict=True):
         r["embedding"] = _vec_str(v)
     db = _CaptureDB(rows=rows)
     items = await _make_kernel(db).search(query="猫", session_id="s1", top_k=2)
@@ -532,7 +532,7 @@ async def test_time_label_disabled() -> None:
     rows = [_row("a", 0.9, _NOW - timedelta(days=3))]
     kernel = _make_kernel(_CaptureDB(rows=rows), recall_time_label_enabled=False)
     text = await kernel.build_injection_text(query="猫", session_id="s1")
-    item = [l for l in text.splitlines() if l.startswith("- ")]
+    item = [line for line in text.splitlines() if line.startswith("- ")]
     assert item == ["- 内容-a"], "关闭时条目行不带时间标注"
     print("PASS test_time_label_disabled")
 
@@ -567,9 +567,9 @@ async def test_injection_guide_precedes_items() -> None:
     kernel = _make_kernel(db, recall_time_label_enabled=False)
     text = await kernel.build_injection_text(query="猫", session_id="s1")
     lines = text.split("\n")
-    item_idx = next(i for i, l in enumerate(lines) if l.startswith("- "))
+    item_idx = next(i for i, line in enumerate(lines) if line.startswith("- "))
     guide_idx = next(
-        i for i, l in enumerate(lines) if l.startswith("以下均为过去某时的群聊记录")
+        i for i, line in enumerate(lines) if line.startswith("以下均为过去某时的群聊记录")
     )
     assert guide_idx < item_idx, "导语须在条目行上方"
     assert lines[-1] == "- 内容-a", "末行为条目（尾注会破坏追加结构）"
@@ -1154,7 +1154,7 @@ async def test_rollout_text_and_recall_exclusion() -> None:
     text = await kernel.build_recent_rollout_text("s1")
     kernel.commit_rollout_memo("s1")
     assert text.startswith("# 更早对话摘要"), "块标题"
-    lines = [l for l in text.splitlines() if l.startswith("- ")]
+    lines = [line for line in text.splitlines() if line.startswith("- ")]
     assert len(lines) == 3
     assert lines[0] == "- 最旧一批摘要（今天）", "呈现顺序须旧→新，且带相对时间标注"
     assert "最新一批摘要" in lines[2], "呈现顺序须旧→新"
@@ -1191,7 +1191,7 @@ async def test_rollout_budget_truncation_keeps_newest() -> None:
     )
     text = await kernel.build_recent_rollout_text("s1")
     kernel.commit_rollout_memo("s1")
-    body = [l for l in text.splitlines() if l.startswith("- ")]
+    body = [line for line in text.splitlines() if line.startswith("- ")]
     assert len(body) == 1, "预算 1000 只容得下一批"
     assert body[0].startswith("- " + "A" * 900), "超预算丢弃更旧批次、保留最新桥接批"
     await kernel.search(query="Q", session_id="s1")

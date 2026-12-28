@@ -23,6 +23,7 @@ spawning new regression files.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import inspect
 import io
@@ -36,7 +37,7 @@ import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Literal, Optional, get_args, get_origin
+from typing import Literal, get_args, get_origin
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -594,13 +595,13 @@ class TestHysteresisBandValidation(unittest.TestCase):
         self.assertIn("不得小于单条证据最大加分", str(ctx.exception))
 
     def test_04_demote_threshold_must_be_positive(self):
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValueError):
             self.LocalMemoryConfig(demote_threshold=0.0)
 
     def test_05_medium_start_score_above_high_uses_the_max(self):
         # The max single-evidence increment takes max(high, medium):
         # judge by medium when medium is configured above high
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValueError):
             self.LocalMemoryConfig(
                 promote_threshold=6.0,
                 demote_threshold=3.0,
@@ -690,7 +691,7 @@ class TestHysteresisBandValidation(unittest.TestCase):
         # Review scenario: negative start scores make max_inc negative
         # and hollow out the band check (an inverted promote=1/demote=5
         # becomes configurable) -- ge=0 rejects outright
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValueError):
             self.LocalMemoryConfig(score_start_high=-5, score_start_medium=-5,
                                    promote_threshold=1.0, demote_threshold=5.0)
 
@@ -720,7 +721,7 @@ class TestHysteresisBandValidation(unittest.TestCase):
     def test_08_promote_must_exceed_one_evidence_increment(self):
         # demote > 0 + band >= one-evidence increment => promote_threshold
         # is necessarily larger than that increment
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValueError):
             self.LocalMemoryConfig(
                 promote_threshold=3.0, demote_threshold=0.5,
                 score_start_high=3, score_start_medium=2,
@@ -743,7 +744,7 @@ class TestHysteresisBandValidation(unittest.TestCase):
     def test_14_float_tolerance_still_rejects_truly_smaller_band(self):
         # The tolerance only absorbs representation error: truly invalid
         # (band=2.0, far beyond 1e-9) is still rejected
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValueError):
             self.LocalMemoryConfig(
                 promote_threshold=5.1, demote_threshold=3.1,
             )
@@ -756,7 +757,7 @@ class TestHysteresisBandValidation(unittest.TestCase):
         self.assertIn("不得大于 score_cap", str(ctx.exception))
 
     def test_16_recent_promote_above_cap_is_rejected(self):
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValueError):
             self.LocalMemoryConfig(score_cap=3.5)  # recent default 4.0 > 3.5
 
     def test_16b_naming_promote_above_cap_is_rejected(self):
@@ -825,7 +826,7 @@ class TestHysteresisBandValidation(unittest.TestCase):
             )
         self.assertIn("不得小于", str(ctx.exception))
         # Derived path: naming = score_start_high < demote
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValueError):
             self.LocalMemoryConfig(
                 score_start_high=1, demote_threshold=2.0,
             )
@@ -1958,20 +1959,20 @@ class TestWebuiStore(unittest.TestCase):
 
     def test_36_fetch_facts_builds_query(self):
         pool = FakePool()
-        d = asyncio.run(mod.webui_store.fetch_facts(pool, 1, 20, user_id="u1", category="stable"))
+        asyncio.run(mod.webui_store.fetch_facts(pool, 1, 20, user_id="u1", category="stable"))
         sql = pool.conn.sqls[-1][1]
         self.assertIn("user_id = $1", sql)
         self.assertIn("category = $2", sql)
         self.assertIn("memory_persona_fact_raw", sql)
 
     def test_37_update_cluster_bad_status(self):
-        with self.assertRaises(Exception):
+        with self.assertRaises(mod.HTTPException):
             asyncio.run(mod.webui_store.update_cluster(
                 FakePool(), 1, {"status": "bogus"}
             ))
 
     def test_38_update_cluster_empty_statement(self):
-        with self.assertRaises(Exception):
+        with self.assertRaises(mod.HTTPException):
             asyncio.run(mod.webui_store.update_cluster(FakePool(), 1, {"canonical_statement": "  "}))
 
     def test_39_delete_fact_missing_404(self):
@@ -2014,7 +2015,7 @@ class TestWebuiStore(unittest.TestCase):
         self.assertIn("ANY(source_fact_ids)", cleanup[0])
 
     def test_40_update_summary_empty_content(self):
-        with self.assertRaises(Exception):
+        with self.assertRaises(mod.HTTPException):
             asyncio.run(mod.webui_store.update_summary(FakePool(), 1, {"content": ""}))
 
     def test_40b_update_summary_rewrites_search_text(self):
@@ -2412,7 +2413,7 @@ class TestPluginRetain(unittest.TestCase):
 
     def test_48_history_snapshot_excludes_batch(self):
         inst, _ = _ready_plugin(mod)
-        for i, mid in enumerate(["a", "b", "c"]):
+        for mid in ("a", "b", "c"):
             inst._append_history("sess1", mid, f"line-{mid}")
         snap = inst._history_snapshot("sess1", {"b"})
         self.assertEqual(snap, ["line-a", "line-c"])
@@ -2499,8 +2500,8 @@ class TestPluginInjection(unittest.TestCase):
         )
         kernel = inst._memory_kernel
         kernel.fetch_recent_cross_session_summaries = unittest.mock.AsyncMock(return_value=[
-            dict(document_id="d1", platform="custom", group_id="hidden-group",
-                 session_id="hidden-group", content="周末一起爬山。"),
+            {"document_id": "d1", "platform": "custom", "group_id": "hidden-group",
+                 "session_id": "hidden-group", "content": "周末一起爬山。"},
         ])
         kernel.refresh_cross_session_memo = unittest.mock.Mock()
         kernel.bot_nickname = "小满"
@@ -3900,7 +3901,7 @@ class TestPluginTools(unittest.TestCase):
         self.assertEqual(inst._db.deleted_ids, [])
 
     def test_57_tool_registration_records(self):
-        inst = self._inst()
+        self._inst()
         reg = sys.modules["core.plugin"].register
         names = {t["name"] for t in reg.tools}
         self.assertIn("memory_search", names)
@@ -4124,9 +4125,12 @@ class TestRecallTimeDecay(unittest.TestCase):
 
     _NOW = datetime(2026, 9, 1, 12, 0, 0, tzinfo=timezone.utc)
 
-    def _row(self, doc_id, relevance, occurred_at, seq=[iter(range(1, 10000))]):
+    def setUp(self):
+        self.row_ids = iter(range(1, 10000))
+
+    def _row(self, doc_id, relevance, occurred_at):
         return {
-            "id": next(seq[0]),
+            "id": next(self.row_ids),
             "document_id": doc_id,
             "kind": "chat_summary",
             "session_id": "s1",
@@ -4267,11 +4271,11 @@ class TestEntityRecall(unittest.TestCase):
     def _db_sql(self, **kw):
         db = mod.MemoryDatabase(mod._build_config({"dsn": "x"}))
         db._pool = FakePool()
-        base = dict(
-            query_vec=[0.1] * 8, limit=5, scope="session",
-            session_id="s1", platform="seki",
-            user_keys=["seki:me"], user_ids=["me"],
-        )
+        base = {
+            "query_vec": [0.1] * 8, "limit": 5, "scope": "session",
+            "session_id": "s1", "platform": "seki",
+            "user_keys": ["seki:me"], "user_ids": ["me"],
+        }
         base.update(kw)
         asyncio.run(db.search_chat_summaries(**base))
         return " ".join(s for _, s, _ in db.pool.conn.sqls)
@@ -4751,7 +4755,7 @@ class TestBuildConfigReflection(unittest.TestCase):
             # Optional[float] is unwrapped and probed as float; for a None
             # default (derived field) use the value derived at the default
             # scale as the probe baseline (so the probe differs from it)
-            if ann == Optional[float]:
+            if ann == float | None:
                 ann = float
                 if default is None:
                     default = 3.0
@@ -5513,14 +5517,13 @@ class TestPlaceholderSingleSource(unittest.TestCase):
         # inlined in any backend SQL (root cause of the three-way drift)
         sources = []
         for sub in ("postgres", "sqlite"):
-            try:
+            # The SQLite backend is optional when aiosqlite is unavailable.
+            with contextlib.suppress(ImportError):
                 sources.append(
                     inspect.getsource(
                         importlib.import_module(f"noriflow_memory_pkg.db.{sub}")
                     )
                 )
-            except (ImportError, ModuleNotFoundError):
-                pass  # sqlite backend is optional (skipped when aiosqlite is missing)
         for src in sources:
             self.assertIn("PLACEHOLDER_NAME_SQL", src)
             self.assertNotIn(
@@ -5641,15 +5644,15 @@ _HTTP_EXCEPTION = None
 
 
 def _setup() -> None:
-    global mod, _HTTP_EXCEPTION, CONTRACTS
+    global mod, _HTTP_EXCEPTION, CONTRACTS, _DB, _MERGE, _BACKFILL, _ALIAS, _EDGE
     mod = _load_plugin_module()
     import importlib as _il
-    globals()['CONTRACTS'] = _il.import_module('noriflow_memory_pkg.contracts')
-    globals()['_DB'] = _il.import_module('noriflow_memory_pkg.db')
-    globals()['_MERGE'] = _il.import_module('noriflow_memory_pkg.merge_agent')
-    globals()['_BACKFILL'] = _il.import_module('noriflow_memory_pkg.relation_backfill')
-    globals()['_ALIAS'] = _il.import_module('noriflow_memory_pkg.alias_store')
-    globals()['_EDGE'] = _il.import_module('noriflow_memory_pkg.entity_edge')
+    CONTRACTS = _il.import_module('noriflow_memory_pkg.contracts')
+    _DB = _il.import_module('noriflow_memory_pkg.db')
+    _MERGE = _il.import_module('noriflow_memory_pkg.merge_agent')
+    _BACKFILL = _il.import_module('noriflow_memory_pkg.relation_backfill')
+    _ALIAS = _il.import_module('noriflow_memory_pkg.alias_store')
+    _EDGE = _il.import_module('noriflow_memory_pkg.entity_edge')
     _ju = _il.import_module('noriflow_memory_pkg.json_utils')
     mod.safe_parse_llm_json = _ju.safe_parse_llm_json
     _env = _il.import_module('noriflow_memory_pkg.envelope')

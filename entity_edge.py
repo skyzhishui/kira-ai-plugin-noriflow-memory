@@ -186,10 +186,9 @@ def split_reverse_echo_rows(
         label = str(row.get("relation_label") or "")
         forward = (platform, subject, object_, label)
         mirror = (platform, object_, subject, label)
-        if mirror in existing_keys or mirror in seen:
-            if forward not in existing_keys:
-                skipped += 1
-                continue
+        if (mirror in existing_keys or mirror in seen) and forward not in existing_keys:
+            skipped += 1
+            continue
         seen.add(forward)
         kept.append(row)
     return kept, skipped

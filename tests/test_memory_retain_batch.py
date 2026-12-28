@@ -37,6 +37,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import contextlib
+
 from test_noriflow_memory import (  # noqa: E402
     FakeCtx,
     FakeSession,
@@ -2830,10 +2832,8 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
                 if state["n"] >= 2:
                     break
             task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await task
-            except asyncio.CancelledError:
-                pass
             return state["n"]
 
         try:
@@ -2965,7 +2965,7 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
             await inst._stop_retain_backgrounds(task_timeout=0.05)
             return state
 
-        state = asyncio.run(scenario())
+        asyncio.run(scenario())
         self.assertNotIn(sid, inst._retain_inflight, "在途登记须清空")
         pending = inst._retain_pending.get(sid)
         self.assertIsNotNone(pending, "被取消的批次必须回座到 pending（可重试）")

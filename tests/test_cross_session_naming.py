@@ -174,17 +174,11 @@ async def test_cross_session_pg_sql_shape() -> None:
 # ---------------------------------------------------------------------------
 
 async def test_cross_session_sqlite_fetch() -> None:
-    SQLiteMemoryDatabase = _db_pkg.SQLiteMemoryDatabase
     # Build data relative to the wall clock: the query side computes the
     # max_age_days cutoff from now(), so fixed timestamps rot after ~30 days
     # (the flakiness review flagged)
     wall_now = datetime.now(timezone.utc)
     with tempfile.TemporaryDirectory(prefix="nm_cs_") as tmp:
-        config = LocalMemoryConfig(
-            storage_backend="sqlite",
-            sqlite_path=str(Path(tmp) / "m.db"),
-            embedding_dims=4,
-        )
         db = await _make_sqlite_db(tmp)
         try:
             old = wall_now - timedelta(days=40)
@@ -527,7 +521,7 @@ async def test_cross_session_memo_prune_keeps_inflight() -> None:
 # ---------------------------------------------------------------------------
 
 def test_cross_session_channels_and_nickname() -> None:
-    row = dict(document_id="d1", session_id="private-id", content="对话摘要" * 100)
+    row = {"document_id": "d1", "session_id": "private-id", "content": "对话摘要" * 100}
     for platform, group, label in [
         ("QQ", "group-id", "QQ群"), ("napcat", "", "QQ私聊"),
         ("webchat", "", "Web"), ("Telegram", "group-id", "Telegram群聊"),

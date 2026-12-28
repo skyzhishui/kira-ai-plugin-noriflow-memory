@@ -33,10 +33,10 @@ the cooldown fields on memory_kernel):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from typing import TYPE_CHECKING
 
 import httpx
-
 from core.logging_manager import get_logger
 
 from .config import LocalMemoryConfig
@@ -316,10 +316,8 @@ class EmbeddingBackfillTask:
         if self._task is None:
             return
         self._task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await self._task
-        except asyncio.CancelledError:
-            pass
         self._task = None
         logger.info("embedding 补算任务已停止")
 
@@ -364,7 +362,7 @@ class EmbeddingBackfillTask:
                 continue
             vectors = await self._service.embed_batch([text for _, text in rows])
             table_filled = 0
-            for (row_id, _), vec in zip(rows, vectors):
+            for (row_id, _), vec in zip(rows, vectors, strict=False):
                 if vec is None:
                     continue
                 await self._db.update_embedding(table, row_id, vec)

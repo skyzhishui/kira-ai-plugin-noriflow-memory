@@ -18,6 +18,7 @@ Run (plugin dir):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import json
 import logging
@@ -96,10 +97,8 @@ _DBS: list = []
 
 def _shutdown_dbs() -> None:
     for db in _DBS:
-        try:
+        with contextlib.suppress(Exception):
             asyncio.run(db.close())
-        except Exception:
-            pass
 
 
 # ---------------------------------------------------------------------------

@@ -346,10 +346,10 @@ def scan_source(source_path: str | Path) -> dict:
             out["chunks"] += len(importable)
             out["messages"] += sum(len(c) for c in importable)
 
-    for toml_path, _ns, _p, _u in _iter_toml_files(source):
+    for _toml_path, _ns, _p, _u in _iter_toml_files(source):
         out["toml_files"] += 1
 
-    for profile_path in _iter_profile_files(source):
+    for _profile_path in _iter_profile_files(source):
         out["profiles"] += 1
 
     archive = source / "archive"
@@ -647,11 +647,10 @@ async def run_kira_memory_import(
             value = str(value or "").strip()
             if value and value not in names:
                 names.append(value)
-        for name in names:
-            alias_rows.append({
-                "platform": platform, "user_id": uid, "name": name,
-                "last_seen": last_seen, "source": "kira_memory_import",
-            })
+        alias_rows.extend({
+            "platform": platform, "user_id": uid, "name": name,
+            "last_seen": last_seen, "source": "kira_memory_import",
+        } for name in names)
     stats["aliases_upserted"] = len(alias_rows)
 
     # ---- 4. writes (idempotent-key conflicts silently skipped by the DB) ----

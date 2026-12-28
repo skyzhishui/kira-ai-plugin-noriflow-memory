@@ -51,6 +51,11 @@ from noriflow_memory_pkg.config_web import (  # noqa: E402
 )
 
 
+def _legacy_optional(annotation):
+    """Exercise the legacy typing.Union branch separately from PEP 604."""
+    return Optional[annotation]  # noqa: UP045
+
+
 class TestFieldType(unittest.TestCase):
     """`_field_type` maps pydantic annotations to frontend control types."""
 
@@ -63,22 +68,22 @@ class TestFieldType(unittest.TestCase):
     def test_optional_scalars_unwrap_to_inner_type(self):
         # Regression: Optional[float] used to fall through to the "list"
         # fallback (multi-line textarea -> empty value submitted as [], 422)
-        self.assertEqual(_field_type(Optional[float]), "float")
-        self.assertEqual(_field_type(Optional[str]), "str")
-        self.assertEqual(_field_type(Optional[int]), "int")
-        self.assertEqual(_field_type(Optional[bool]), "bool")
+        self.assertEqual(_field_type(_legacy_optional(float)), "float")
+        self.assertEqual(_field_type(_legacy_optional(str)), "str")
+        self.assertEqual(_field_type(_legacy_optional(int)), "int")
+        self.assertEqual(_field_type(_legacy_optional(bool)), "bool")
 
     def test_pep604_optional_spelling(self):
         self.assertEqual(_field_type(float | None), "float")
         self.assertEqual(_field_type(None | str), "str")
 
     def test_nested_optional(self):
-        self.assertEqual(_field_type(Optional[float | None]), "float")
+        self.assertEqual(_field_type(_legacy_optional(float | None)), "float")
         self.assertEqual(_field_type(float | None | None), "float")
 
     def test_optional_list_stays_list(self):
         # A list field that may be None is still rendered as a list control
-        self.assertEqual(_field_type(Optional[list[str]]), "list")
+        self.assertEqual(_field_type(_legacy_optional(list[str])), "list")
         self.assertEqual(_field_type(list[str] | None), "list")
         self.assertEqual(_field_type(list[str]), "list")
 
@@ -87,11 +92,11 @@ class TestFieldType(unittest.TestCase):
         self.assertEqual(_field_type(ann), "str")
         self.assertEqual(_literal_options(ann), ["relative", "absolute", "both"])
         # Optional[Literal[...]] unwraps too; None is not offered as an option
-        opt = Optional[Literal["a", "b"]]
+        opt = _legacy_optional(Literal["a", "b"])
         self.assertEqual(_field_type(opt), "str")
         self.assertEqual(_literal_options(opt), ["a", "b"])
         self.assertIsNone(_literal_options(str))
-        self.assertIsNone(_literal_options(Optional[float]))
+        self.assertIsNone(_literal_options(_legacy_optional(float)))
 
     def test_non_optional_union_keeps_fallback(self):
         # No single control type can serve a multi-type union: keeps the

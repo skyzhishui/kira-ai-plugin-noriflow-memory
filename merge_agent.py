@@ -61,6 +61,7 @@ Reliability:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 from collections.abc import Callable
@@ -634,10 +635,8 @@ class FactMergeAgent:
         if self._task is None:
             return
         self._task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await self._task
-        except asyncio.CancelledError:
-            pass
         self._task = None
         # A leftover event would let a post-stop kick() report success
         # while nobody is waiting on it.
@@ -666,13 +665,11 @@ class FactMergeAgent:
     async def _wait_interval(self) -> None:
         """Inter-cycle wait; kick() resolves it early (WebUI manual trigger)."""
         self._kick_event = asyncio.Event()
-        try:
+        with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(
                 self._kick_event.wait(),
                 timeout=self._config.merge_interval_hours * 3600.0,
             )
-        except asyncio.TimeoutError:
-            pass
         self._kick_event = None
 
     def kick(self) -> bool:
@@ -1239,7 +1236,7 @@ class FactMergeAgent:
         # column still stores the original instant.
         occurred_local = self._to_local(row["occurred_at"])
         ev_key = evidence_key(row["session_id"], occurred_local)
-        for fact, embedding in zip(facts, vectors):
+        for fact, embedding in zip(facts, vectors, strict=False):
             content_hash = hashlib.md5(fact.statement.encode()).hexdigest()[:12]
             uids = sorted(
                 set([fact.user_id] + [r for r in fact.related_user_ids if r])
@@ -1356,19 +1353,15 @@ class FactMergeAgent:
         """
         if self._circuit_breaker is None:
             return
-        try:
+        with contextlib.suppress(Exception):
             await self._circuit_breaker.record_failure()
-        except Exception:
-            pass
 
     async def _record_db_success(self) -> None:
         """Record a merge-side DB success (resets the breaker's failure run)."""
         if self._circuit_breaker is None:
             return
-        try:
+        with contextlib.suppress(Exception):
             await self._circuit_breaker.record_success()
-        except Exception:
-            pass
 
     async def _reencode_backlog_exists(self) -> bool:
         """Whether any re-encodable backlog row remains (skip-list filtered).
@@ -1734,7 +1727,7 @@ class FactMergeAgent:
                         expected_updated_at={
                             e["id"]: e["updated_at"] for e in edges
                         },
-                        reasons={eid: reason for eid, reason in bad},
+                        reasons=dict(bad),
                     )
                 except Exception:
                     await self._record_db_failure()
@@ -1784,10 +1777,8 @@ class FactMergeAgent:
 
     async def _clear_audit_batch_fail(self) -> None:
         """Reset the poison-batch counter after a successful batch."""
-        try:
+        with contextlib.suppress(Exception):
             await self._db.set_kv(_RELATION_AUDIT_FAIL_COUNT_KEY, "0")
-        except Exception:
-            pass
 
     async def _maybe_decay(self) -> None:
         """Decay-pass trigger decision: skip when less than one interval has

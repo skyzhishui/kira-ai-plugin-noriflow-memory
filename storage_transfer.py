@@ -14,9 +14,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import asyncpg
-from fastapi import HTTPException
-
 from core.plugin import logger
+from fastapi import HTTPException
 
 from . import config_web
 from .db import create_backend
