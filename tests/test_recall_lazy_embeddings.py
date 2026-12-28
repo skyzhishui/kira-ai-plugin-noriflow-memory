@@ -77,9 +77,7 @@ class _LazyCaptureDB:
         # vector column
         if kwargs.get("with_embedding"):
             return [dict(r) for r in rows]
-        stubbed = [
-            {k: v for k, v in r.items() if k != "embedding"} for r in rows
-        ]
+        stubbed = [{k: v for k, v in r.items() if k != "embedding"} for r in rows]
         return [dict(r) for r in stubbed]
 
     async def fetch_recent_session_participants(self, **kwargs):
@@ -258,8 +256,7 @@ async def test_lazy_path_fetch_failure_fail_open() -> None:
     kernel = _make_kernel(db)
     items = await kernel.search(query="猫", session_id="s1")
     assert [i.id for i in items] == ["a", "b"], (
-        "on fetch failure, missing-vector semantics apply: not compared and "
-        "not dropped"
+        "on fetch failure, missing-vector semantics apply: not compared and not dropped"
     )
     assert kernel.circuit_breaker.record_failure_calls == 1, (
         "fail-open must still count toward the breaker (exactly once)"
@@ -292,8 +289,7 @@ async def test_legacy_db_keeps_old_behavior() -> None:
     items = await kernel.search(query="猫", session_id="s1")
     assert db.search_kwargs is not None
     assert db.search_kwargs["with_embedding"] is True, (
-        "a DB without lazy fetch keeps the old behavior (retrieval carries "
-        "vectors)"
+        "a DB without lazy fetch keeps the old behavior (retrieval carries vectors)"
     )
     assert [i.id for i in items] == ["a"], (
         "dedup semantics are unchanged on the self-carried-vector path"
@@ -305,9 +301,7 @@ def test_migration_015_materializes_tsv() -> None:
     """Migration 015 guard: tsv generated column + GIN(tsv), expression index
     retired."""
     sql = (
-        Path(__file__).resolve().parents[1]
-        / "migrations"
-        / "015_bm25_materialize.sql"
+        Path(__file__).resolve().parents[1] / "migrations" / "015_bm25_materialize.sql"
     ).read_text(encoding="utf-8")
     assert "GENERATED ALWAYS AS (to_tsvector('simple', search_text)) STORED" in sql
     assert "USING GIN (tsv)" in sql

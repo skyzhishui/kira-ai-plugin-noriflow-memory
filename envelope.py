@@ -19,9 +19,7 @@ from datetime import datetime
 
 # === Body packet-mimicry signatures (almost never occur in normal chat) ===
 _PACKET_MIMIC_HEADER_RE = re.compile(r'<msg\s+ts="\d{4}-\d{2}-\d{2}')
-_PACKET_MIMIC_META_RE = re.compile(
-    r'<msg\s[^>\n]*|</msg\s*>|<quote\s+name="[^">\n]*">'
-)
+_PACKET_MIMIC_META_RE = re.compile(r'<msg\s[^>\n]*|</msg\s*>|<quote\s+name="[^">\n]*">')
 
 # Metadata-key translation table applied on signature hit: no system
 # packet-syntax key names may remain in the body
@@ -132,11 +130,9 @@ def format_history_message(
         attrs.append(f'name="{sanitize_envelope_field(speaker_name)}"')
 
     content = break_packet_mimicry(content)
-    return f'<msg {" ".join(attrs)}>{reply_refs}{content}</msg>'
+    return f"<msg {' '.join(attrs)}>{reply_refs}{content}</msg>"
 
 
 # Separator marker line between the history window and the current batch
 # (memory_encode.prompt delimits the extraction scope by it)
-HISTORY_BATCH_SEPARATOR = (
-    "--- 以上为历史上下文（仅作证据参考，不作为本轮提取范围）---"
-)
+HISTORY_BATCH_SEPARATOR = "--- 以上为历史上下文（仅作证据参考，不作为本轮提取范围）---"

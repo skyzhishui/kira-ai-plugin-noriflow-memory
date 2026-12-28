@@ -266,7 +266,9 @@ class RelationBackfill:
         self._bot_user_id = (bot_user_id or "").strip()
         self._bot_nickname = (bot_nickname or "").strip()
         self._bot_forms_provider = bot_forms_provider
-        self._loader = PromptLoader(prompt_dir or (Path(__file__).resolve().parent / "prompts"))
+        self._loader = PromptLoader(
+            prompt_dir or (Path(__file__).resolve().parent / "prompts")
+        )
         self._batch_size = max(1, int(batch_size))
 
     def _bot_forms(self) -> list[str]:
@@ -328,8 +330,7 @@ class RelationBackfill:
                     revived_pending
                 )
             except Exception:
-                logger.warning("复活簇待办精取失败（本批重新登记待办）",
-                               exc_info=True)
+                logger.warning("复活簇待办精取失败（本批重新登记待办）", exc_info=True)
                 await self._requeue_backfill_pending(revived_pending)
                 revived = []
             else:
@@ -433,15 +434,18 @@ class RelationBackfill:
                 try:
                     await self._db.set_kv(_WATERMARK_KEY, str(after_id))
                 except Exception:
-                    logger.warning("回填水位写入失败（下轮可能重复该批）",
-                                   exc_info=True)
+                    logger.warning(
+                        "回填水位写入失败（下轮可能重复该批）", exc_info=True
+                    )
                 if fetched < self._batch_size:
                     break
         logger.info(
             "关系回填完成[%s]: 簇 %d / 批 %d（失败 %d）/ 边 %d 条（弃 %d）",
             summary["mode"],
-            summary["clusters_total"], summary["batches_total"],
-            summary["batches_failed"], summary["relations_written"],
+            summary["clusters_total"],
+            summary["batches_total"],
+            summary["batches_failed"],
+            summary["relations_written"],
             summary["relations_discarded"],
         )
         return summary
@@ -500,7 +504,12 @@ class RelationBackfill:
             if row is None:
                 discarded += 1
                 continue
-            key = (row["platform"], row["subject_uid"], row["object_uid"], row["relation_label"])
+            key = (
+                row["platform"],
+                row["subject_uid"],
+                row["object_uid"],
+                row["relation_label"],
+            )
             if key in seen_struct_keys:
                 # Duplicate structural key within the batch: keep the first
                 # (same evidence_key; the DB upsert would dedupe anyway)
@@ -521,11 +530,17 @@ class RelationBackfill:
         lines = ["【用户事实（每行一条，#簇ID [platform] uid=归属uid：陈述）】"]
         for c in batch:
             stmt = str(c["canonical_statement"] or "").replace("\n", " ")
-            lines.append(f"#{c['id']} [{c['platform'] or '-'}] uid={c['user_id']}：{stmt}")
+            lines.append(
+                f"#{c['id']} [{c['platform'] or '-'}] uid={c['user_id']}：{stmt}"
+            )
         lines.append("")
         lines.append("【名字→uid 词典（object_user_id 只能从这里取）】")
         for name, entry in entries.items():
-            tag = " (bot)" if entry.uid == self._bot_user_id and not entry.platform else ""
+            tag = (
+                " (bot)"
+                if entry.uid == self._bot_user_id and not entry.platform
+                else ""
+            )
             lines.append(f"{name}={entry.platform or '-'}:{entry.uid}{tag}")
         return "\n".join(lines)
 

@@ -141,7 +141,9 @@ def parse_relation(item: object) -> EncodedRelation | None:
     )
 
 
-def edge_has_bot_endpoint(subject_uid: str, object_uid: str, bot_user_id: object) -> bool:
+def edge_has_bot_endpoint(
+    subject_uid: str, object_uid: str, bot_user_id: object
+) -> bool:
     """Whether either endpoint is a bot uid (the focus of the persist-time pending judgment and the activation gate).
 
     bot_user_id accepts a single uid or a set (bot_uid_set semantics: either the session identifier
@@ -277,9 +279,7 @@ def select_relation_edges(
         Selected edge rows (original dict copies annotated with _scenario/_anchor), possibly empty.
     """
     node_set = {k for k in (node_keys or []) if k}
-    bot_keys = {
-        f"{session_platform}:{u}" for u in bot_uid_set(bot_uid)
-    }
+    bot_keys = {f"{session_platform}:{u}" for u in bot_uid_set(bot_uid)}
     stopped = {w for w in (stopwords or []) if w}
     selected: list[dict] = []
     seen_ids: set = set()
@@ -330,8 +330,11 @@ def select_relation_edges(
 
 
 def relation_statement_line(
-    edge: dict, bot_uid: object, session_platform: str,
-    bot_nickname: str, time_qualifier: str,
+    edge: dict,
+    bot_uid: object,
+    session_platform: str,
+    bot_nickname: str,
+    time_qualifier: str,
 ) -> str:
     """Statement line: `Xiao Zhang(u1001)'s sister is Xiao Li(u2002) (as of Sep 7)`.
 
@@ -349,9 +352,7 @@ def relation_statement_line(
     sname = str(edge.get("subject_name") or "").strip()
     oname = str(edge.get("object_name") or "").strip()
     platform = str(edge.get("platform") or "")
-    bot_keys = {
-        f"{session_platform}:{u}" for u in bot_uid_set(bot_uid)
-    }
+    bot_keys = {f"{session_platform}:{u}" for u in bot_uid_set(bot_uid)}
     if subject and f"{platform}:{subject}" in bot_keys and bot_nickname:
         sname = bot_nickname
     if object_ and f"{platform}:{object_}" in bot_keys and bot_nickname:
@@ -380,9 +381,7 @@ def neighbor_profile_uids(
     platform). Dedup by (platform, uid), preserving the edge selection order.
     """
     node_set = {k for k in (node_keys or []) if k}
-    bot_keys = {
-        f"{session_platform}:{u}" for u in bot_uid_set(bot_uid)
-    }
+    bot_keys = {f"{session_platform}:{u}" for u in bot_uid_set(bot_uid)}
     seen: set[tuple[str, str]] = set()
     out: list[tuple[str, str, str]] = []
     for edge in selected or []:
@@ -391,11 +390,7 @@ def neighbor_profile_uids(
             (str(edge.get("subject_uid") or ""), str(edge.get("subject_name") or "")),
             (str(edge.get("object_uid") or ""), str(edge.get("object_name") or "")),
         ):
-            if (
-                not uid
-                or f"{platform}:{uid}" in bot_keys
-                or (platform, uid) in seen
-            ):
+            if not uid or f"{platform}:{uid}" in bot_keys or (platform, uid) in seen:
                 continue
             if f"{platform}:{uid}" in node_set:
                 continue

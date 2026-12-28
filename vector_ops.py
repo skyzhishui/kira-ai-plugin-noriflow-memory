@@ -61,7 +61,7 @@ _TIMEOUT_EXCS = (asyncio.TimeoutError, httpx.TimeoutException)
 # TransportError) and must NOT cool down, matching the module header policy.
 _TRANSPORT_EXCS: tuple[type[BaseException], ...] = (
     *_TIMEOUT_EXCS,
-    httpx.NetworkError,        # connect/read/write/close errors
+    httpx.NetworkError,  # connect/read/write/close errors
     httpx.RemoteProtocolError,  # peer closed the connection mid-response
     httpx.ProxyError,
 )
@@ -165,7 +165,9 @@ class EmbeddingService:
         try:
             vec = await self.client.embed(text)
         except Exception:
-            logger.warning("embedding 计算失败（行内向量置 NULL，待补算）", exc_info=True)
+            logger.warning(
+                "embedding 计算失败（行内向量置 NULL，待补算）", exc_info=True
+            )
             return None
         return self._validate(vec)
 
@@ -221,12 +223,12 @@ class EmbeddingService:
             return results
 
         try:
-            vectors = await self.client.embed_batch(
-                [texts[i] for i in indexes]
-            )
+            vectors = await self.client.embed_batch([texts[i] for i in indexes])
         except Exception:
             logger.warning(
-                "embedding 批量计算失败（%d 条置 NULL，待补算）", len(indexes), exc_info=True
+                "embedding 批量计算失败（%d 条置 NULL，待补算）",
+                len(indexes),
+                exc_info=True,
             )
             return results
 
@@ -262,7 +264,8 @@ class EmbeddingService:
         if len(vec) != self.dims:
             logger.warning(
                 "embedding 维度不符（期望 %d 实得 %d），行内置 NULL",
-                self.dims, len(vec),
+                self.dims,
+                len(vec),
             )
             return None
         return vec
@@ -308,7 +311,8 @@ class EmbeddingBackfillTask:
         self._task = asyncio.create_task(self._run(), name="memory-embedding-backfill")
         logger.info(
             "embedding 补算任务已启动: interval=%ss batch=%d",
-            self._config.backfill_interval_seconds, self._config.backfill_batch_size,
+            self._config.backfill_interval_seconds,
+            self._config.backfill_batch_size,
         )
 
     async def stop(self) -> None:
@@ -328,7 +332,9 @@ class EmbeddingBackfillTask:
             try:
                 await self.run_once()
             except Exception:
-                logger.warning("embedding 补算周期执行失败（顺延下周期）", exc_info=True)
+                logger.warning(
+                    "embedding 补算周期执行失败（顺延下周期）", exc_info=True
+                )
 
     async def run_once(self) -> int:
         """Run one backfill round (search_text tokenization pass + vector backfill on three tables).
@@ -357,7 +363,8 @@ class EmbeddingBackfillTask:
 
         for table in (CHAT_SUMMARY_TABLE, FACT_RAW_TABLE, FACT_CLUSTER_TABLE):
             rows = await self._db.fetch_missing_embeddings(
-                table, self._config.backfill_batch_size)
+                table, self._config.backfill_batch_size
+            )
             if not rows:
                 continue
             vectors = await self._service.embed_batch([text for _, text in rows])
@@ -371,7 +378,9 @@ class EmbeddingBackfillTask:
             if table_filled:
                 logger.info(
                     "embedding 补算: %s 扫描 %d 行，回填 %d 行",
-                    table, len(rows), table_filled,
+                    table,
+                    len(rows),
+                    table_filled,
                 )
         return filled
 
@@ -393,7 +402,5 @@ class EmbeddingBackfillTask:
         for row_id, text in rows:
             await self._db.update_search_text(row_id, build_search_text(text or ""))
             filled += 1
-        logger.info(
-            "search_text 分词回填: 扫描 %d 行，回填 %d 行", len(rows), filled
-        )
+        logger.info("search_text 分词回填: 扫描 %d 行，回填 %d 行", len(rows), filled)
         return filled

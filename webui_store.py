@@ -40,7 +40,9 @@ _CLUSTER_STATUSES = frozenset({"active", "profiled", "pending_uncertain", "dead"
 # Cluster status filter whitelist (query side; includes replaced — the
 # pending section's data source includes replaced statements, and admins
 # need to filter down to those rows by status)
-_CLUSTER_STATUS_FILTER = frozenset({"active", "profiled", "pending_uncertain", "dead", "replaced"})
+_CLUSTER_STATUS_FILTER = frozenset(
+    {"active", "profiled", "pending_uncertain", "dead", "replaced"}
+)
 # Relation-edge status value domain (all three states a human may change;
 # once superseded, new evidence no longer auto-activates — upsert tombstone
 # protection; recovery goes through manually setting it back)
@@ -145,16 +147,12 @@ async def fetch_overview(backend) -> dict:
     }
 
 
-async def fetch_users(
-    backend, keyword: str, page: int, size: int
-) -> dict:
+async def fetch_users(backend, keyword: str, page: int, size: int) -> dict:
     """Listing of users that have facts/clusters (data source for the persona-page user picker)."""
     page, size = _page(page, size)
     data = await _impl(backend).fetch_users_data(backend, keyword, page, size)
     rows = data["rows"]
-    name_map = {
-        (r["platform"], r["user_id"]): r["display_name"] for r in data["names"]
-    }
+    name_map = {(r["platform"], r["user_id"]): r["display_name"] for r in data["names"]}
     return {
         "total": data["total"],
         "page": page,
@@ -207,7 +205,10 @@ async def fetch_facts(
     if extracted.strip() in ("0", "1"):
         add("extracted_flag = ${n}", int(extracted.strip()))
     if q.strip():
-        add(f"statement {like_op} ${{n}}{_like_suffix(backend)}", _like_contains_pattern(q.strip()))
+        add(
+            f"statement {like_op} ${{n}}{_like_suffix(backend)}",
+            _like_contains_pattern(q.strip()),
+        )
 
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
     async with _pool(backend).acquire() as conn:
@@ -222,7 +223,7 @@ async def fetch_facts(
                    (embedding IS NOT NULL) AS has_embedding
             FROM memory_persona_fact_raw {where}
             ORDER BY id DESC
-            LIMIT ${len(params)+2} OFFSET ${len(params)+1}
+            LIMIT ${len(params) + 2} OFFSET ${len(params) + 1}
             """,
             *params,
             (page - 1) * size,
@@ -268,7 +269,10 @@ async def delete_fact(backend, fact_id: int) -> dict:
     row = await _impl(backend).delete_fact(backend, fact_id)
     logger.info(
         "[WebUI] 原始事实已删除: id=%s user=%s extracted=%s statement=%s",
-        row["id"], row["user_id"], row["extracted_flag"], row["statement"][:60],
+        row["id"],
+        row["user_id"],
+        row["extracted_flag"],
+        row["statement"][:60],
     )
     return {"deleted": True, "was_extracted": bool(row["extracted_flag"])}
 
@@ -326,9 +330,7 @@ async def fetch_clusters(
     }
 
 
-async def update_cluster(
-    backend, cluster_id: int, body: dict
-) -> dict:
+async def update_cluster(backend, cluster_id: int, body: dict) -> dict:
     """Correct a cluster: statement/score/status; the persona-table projection
     stays in sync (the table remains identical to the persona).
 
@@ -380,18 +382,18 @@ async def update_cluster(
                 "（如需恢复该说法，请编辑其继任簇或新建簇）",
             )
         superseded_edges = 0
-        if (
-            new_status in ("replaced", "dead")
-            and cur["status"] not in ("replaced", "dead")
+        if new_status in ("replaced", "dead") and cur["status"] not in (
+            "replaced",
+            "dead",
         ):
             # Manual kill: retire backfill-sourced edges whose only
             # evidence is this cluster (keep edges with live evidence).
             superseded_edges = await backend.supersede_backfill_edges_of(
                 conn, [cluster_id]
             )
-        revived = (
-            new_status in ("active", "profiled")
-            and cur["status"] in ("pending_uncertain", "dead")
+        revived = new_status in ("active", "profiled") and cur["status"] in (
+            "pending_uncertain",
+            "dead",
         )
 
         statement_changed = (
@@ -405,7 +407,11 @@ async def update_cluster(
         final_status = new_status if new_status is not None else cur["status"]
 
         await impl.update_cluster_row(
-            conn, cluster_id, final_statement, final_score, final_status,
+            conn,
+            cluster_id,
+            final_statement,
+            final_score,
+            final_status,
             statement_changed,
         )
 
@@ -451,8 +457,13 @@ async def update_cluster(
     logger.info(
         "[WebUI] 簇已修正: id=%s user=%s statement_changed=%s score=%s status=%s "
         "edges_superseded=%s revived=%s",
-        cluster_id, cur["user_id"], statement_changed, final_score, final_status,
-        superseded_edges, revived,
+        cluster_id,
+        cur["user_id"],
+        statement_changed,
+        final_score,
+        final_status,
+        superseded_edges,
+        revived,
     )
     if revived:
         # Revived clusters sit below the backfill watermark: register them as
@@ -506,9 +517,7 @@ async def fetch_profile_preview(
     )
     sections = await db.fetch_profile_sections(platform, user_id, 5)
     uncertain = await db.fetch_uncertain_statements(platform, user_id, 5)
-    display_name = (
-        await db.fetch_latest_display_name(platform, user_id) or user_id
-    )
+    display_name = await db.fetch_latest_display_name(platform, user_id) or user_id
 
     def _entry(statement: str, occurred_at) -> dict:
         return {"statement": statement, "occurred_at": _dt(occurred_at)}
@@ -522,8 +531,7 @@ async def fetch_profile_preview(
         # compatibility); occurred times ride along in *_meta without
         # breaking the old contract
         "sections": {
-            category: [s for s, _ in items]
-            for category, items in sections.items()
+            category: [s for s, _ in items] for category, items in sections.items()
         },
         "sections_meta": {
             category: [_entry(s, ts) for s, ts in items]
@@ -560,7 +568,10 @@ async def fetch_summaries(
     if kind.strip() in ("chat_summary", "bot_self"):
         add("kind = ${n}", kind.strip())
     if q.strip():
-        add(f"content {like_op} ${{n}}{_like_suffix(backend)}", _like_contains_pattern(q.strip()))
+        add(
+            f"content {like_op} ${{n}}{_like_suffix(backend)}",
+            _like_contains_pattern(q.strip()),
+        )
 
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
     async with _pool(backend).acquire() as conn:
@@ -575,7 +586,7 @@ async def fetch_summaries(
                    (NOT summarized) AS unsummarized
             FROM memory_chat_summary {where}
             ORDER BY occurred_at DESC, id DESC
-            LIMIT ${len(params)+2} OFFSET ${len(params)+1}
+            LIMIT ${len(params) + 2} OFFSET ${len(params) + 1}
             """,
             *params,
             (page - 1) * size,
@@ -649,14 +660,16 @@ async def update_summary(backend, summary_id: int, body: dict) -> dict:
                 await conn.execute(
                     "INSERT INTO memory_chat_summary_fts"
                     " (summary_id, text) VALUES ($1, $2)",
-                    int(row["id"]), search_text,
+                    int(row["id"]),
+                    search_text,
                 )
     if row is None:
         raise HTTPException(status_code=404, detail="摘要不存在")
     logger.info(
         "[WebUI] 摘要已修正: id=%s session=%s（embedding 置 NULL 待重算，"
         "search_text 已重分词，summarized=true）",
-        summary_id, row["session_id"],
+        summary_id,
+        row["session_id"],
     )
     return {"updated": True, "embedding_reset": True}
 
@@ -671,7 +684,8 @@ async def delete_summary(backend, summary_id: int) -> dict:
     """
     async with _pool(backend).acquire() as conn:
         head_expr = (
-            "substr(content, 1, 60)" if _dialect(backend) == "sqlite"
+            "substr(content, 1, 60)"
+            if _dialect(backend) == "sqlite"
             else "left(content, 60)"
         )
         async with conn.transaction():
@@ -689,7 +703,9 @@ async def delete_summary(backend, summary_id: int) -> dict:
         raise HTTPException(status_code=404, detail="摘要不存在")
     logger.info(
         "[WebUI] 摘要已删除: id=%s session=%s head=%s",
-        summary_id, row["session_id"], row["head"],
+        summary_id,
+        row["session_id"],
+        row["head"],
     )
     return {"deleted": True}
 
@@ -789,9 +805,7 @@ async def fetch_relation_graph(backend, bot_user_id: str = "") -> dict:
             "edges_shown": len(edges),
             "edges_active": sum(1 for e in edges if e["status"] == "active"),
             "edges_pending": sum(1 for e in edges if e["status"] == "pending"),
-            "edges_superseded": sum(
-                1 for e in edges if e["status"] == "superseded"
-            ),
+            "edges_superseded": sum(1 for e in edges if e["status"] == "superseded"),
             "relation_extract_hint": "边由 P2 提取/回填写入，P3 注入只消费 active",
         },
     }
@@ -817,9 +831,13 @@ async def update_relation_edge(backend, edge_id: int, body: dict) -> dict:
     row = await _impl(backend).update_relation_edge(backend, edge_id, new_status)
     logger.info(
         "[WebUI] 关系边已修正: id=%s %s->%s %s(%s)->%s(%s) label=%s",
-        row["id"], row["pre_status"], new_status,
-        row["subject_name"], row["subject_uid"],
-        row["object_name"], row["object_uid"],
+        row["id"],
+        row["pre_status"],
+        new_status,
+        row["subject_name"],
+        row["subject_uid"],
+        row["object_name"],
+        row["object_uid"],
         row["relation_label"],
     )
     return {"updated": True, "id": row["id"], "status": new_status}
@@ -840,15 +858,17 @@ async def delete_relation_edge(backend, edge_id: int) -> dict:
         raise HTTPException(status_code=404, detail="边不存在")
     logger.info(
         "[WebUI] 关系边已删除: id=%s status=%s %s->%s label=%s statement=%s",
-        row["id"], row["status"], row["subject_uid"], row["object_uid"],
-        row["relation_label"], str(row["statement"])[:60],
+        row["id"],
+        row["status"],
+        row["subject_uid"],
+        row["object_uid"],
+        row["relation_label"],
+        str(row["statement"])[:60],
     )
     return {"deleted": True, "id": row["id"]}
 
 
-async def delete_user_memories(
-    backend, platform: str, user_id: str
-) -> dict:
+async def delete_user_memories(backend, platform: str, user_id: str) -> dict:
     """Per-user erasure: cascade-delete plugin-owned memory rows (one txn).
 
     Covers profile projections, fact clusters, raw facts, aliases and
@@ -874,34 +894,28 @@ async def delete_user_memories(
                 user_id,
             )
         ]
-        edges_retired = await backend.supersede_backfill_edges_of(
-            conn, cluster_ids
-        )
+        edges_retired = await backend.supersede_backfill_edges_of(conn, cluster_ids)
         counts: dict[str, int] = {}
         wait_del = await conn.execute(
-            "DELETE FROM memory_user_profile "
-            "WHERE platform = $1 AND user_id = $2",
+            "DELETE FROM memory_user_profile WHERE platform = $1 AND user_id = $2",
             platform,
             user_id,
         )
         counts["profiles"] = int(str(wait_del).rsplit(" ", 1)[-1])
         wait_del = await conn.execute(
-            "DELETE FROM memory_fact_cluster "
-            "WHERE platform = $1 AND user_id = $2",
+            "DELETE FROM memory_fact_cluster WHERE platform = $1 AND user_id = $2",
             platform,
             user_id,
         )
         counts["clusters"] = int(str(wait_del).rsplit(" ", 1)[-1])
         wait_del = await conn.execute(
-            "DELETE FROM memory_persona_fact_raw "
-            "WHERE platform = $1 AND user_id = $2",
+            "DELETE FROM memory_persona_fact_raw WHERE platform = $1 AND user_id = $2",
             platform,
             user_id,
         )
         counts["facts"] = int(str(wait_del).rsplit(" ", 1)[-1])
         wait_del = await conn.execute(
-            "DELETE FROM memory_entity_alias "
-            "WHERE platform = $1 AND user_id = $2",
+            "DELETE FROM memory_entity_alias WHERE platform = $1 AND user_id = $2",
             platform,
             user_id,
         )
@@ -915,6 +929,9 @@ async def delete_user_memories(
         counts["edges"] = int(str(wait_del).rsplit(" ", 1)[-1])
     logger.warning(
         "[WebUI] 用户记忆已级联删除: %s:%s %s（另有 %d 条回填来源边置墓碑）",
-        platform, user_id, counts, edges_retired,
+        platform,
+        user_id,
+        counts,
+        edges_retired,
     )
     return {"deleted": True, "platform": platform, "user_id": user_id, **counts}

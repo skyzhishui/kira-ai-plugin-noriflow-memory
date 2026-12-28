@@ -96,7 +96,9 @@ async def _check_vector_setup(conn):
     if allowed is None:
         raise TransferError("服务器尚未安装 pgvector。")
     if not allowed:
-        raise TransferError("初始化账号无权启用 vector 扩展，请提供管理员连接串或先在目标库启用扩展。")
+        raise TransferError(
+            "初始化账号无权启用 vector 扩展，请提供管理员连接串或先在目标库启用扩展。"
+        )
 
 
 async def pg_check(dsn, allow_create, *, execute=False, admin_dsn=""):

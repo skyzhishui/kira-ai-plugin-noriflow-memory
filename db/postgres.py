@@ -201,9 +201,7 @@ class MemoryDatabase(MemoryBackend):
             # verified" invariant
             await self.close()
             raise
-        logger.info(
-            "本地记忆库连接成功: pool=%d-%d", self._pool_min, self._pool_max
-        )
+        logger.info("本地记忆库连接成功: pool=%d-%d", self._pool_min, self._pool_max)
 
     async def close(self) -> None:
         """Close the pool (idempotent; exceptions are logged, not raised)."""
@@ -218,7 +216,9 @@ class MemoryDatabase(MemoryBackend):
     #  schema migrations
     # ------------------------------------------------------------------
 
-    async def apply_migrations(self, migrations_dir: str | Path, *, preflight=None) -> list[int]:
+    async def apply_migrations(
+        self, migrations_dir: str | Path, *, preflight=None
+    ) -> list[int]:
         """Apply pending migration scripts in version order (one
         transaction per script; the version is recorded after applying).
 
@@ -249,9 +249,7 @@ class MemoryDatabase(MemoryBackend):
                 if preflight is not None:
                     await preflight(conn)
                 await conn.execute(_MIGRATIONS_TABLE_DDL)
-                rows = await conn.fetch(
-                    "SELECT version FROM _memory_local_migrations"
-                )
+                rows = await conn.fetch("SELECT version FROM _memory_local_migrations")
                 done = {r["version"] for r in rows}
 
                 for path in sorted(directory.glob("*.sql")):
@@ -670,8 +668,7 @@ class MemoryDatabase(MemoryBackend):
             if platform:
                 exp_pin += f" AND platform = {p.add(platform)}"
             user_blocks.append(
-                "(" + " OR ".join(exp_parts) + ") AND summarized"
-                f" AND {exp_pin}"
+                "(" + " OR ".join(exp_parts) + f") AND summarized AND {exp_pin}"
             )
         if ent_parts and not cross_session and session_id:
             # Entity-key landing spot under session isolation (see docstring):
@@ -680,8 +677,7 @@ class MemoryDatabase(MemoryBackend):
             if platform:
                 ent_pin += f" AND platform = {p.add(platform)}"
             user_blocks.append(
-                "(" + " OR ".join(ent_parts) + ") AND summarized"
-                f" AND {ent_pin}"
+                "(" + " OR ".join(ent_parts) + f") AND summarized AND {ent_pin}"
             )
         if user_blocks:
             # bot_self rows have empty participants; scope their exemption to
@@ -689,12 +685,12 @@ class MemoryDatabase(MemoryBackend):
             # session context (scope=user) there is no justification for
             # pulling bot self-talk into a user's recall at all.
             if session_id:
-                bot_self_cond = f"kind = 'bot_self' AND session_id = {p.add(session_id)}"
+                bot_self_cond = (
+                    f"kind = 'bot_self' AND session_id = {p.add(session_id)}"
+                )
                 if platform:
                     bot_self_cond += f" AND platform = {p.add(platform)}"
-                conds.append(
-                    "(" + " OR ".join(user_blocks) + f" OR ({bot_self_cond}))"
-                )
+                conds.append("(" + " OR ".join(user_blocks) + f" OR ({bot_self_cond}))")
             else:
                 conds.append("(" + " OR ".join(user_blocks) + ")")
 
@@ -708,9 +704,7 @@ class MemoryDatabase(MemoryBackend):
         # Python defense line (memory_kernel.build_injection_text).
         if exclude_content_keywords:
             patterns = [
-                _like_contains_pattern(kw)
-                for kw in exclude_content_keywords
-                if kw
+                _like_contains_pattern(kw) for kw in exclude_content_keywords if kw
             ]
             if patterns:
                 conds.append(f"content NOT LIKE ALL({p.add(patterns)})")
@@ -738,9 +732,7 @@ class MemoryDatabase(MemoryBackend):
         # Row exclusion: rows already injected by the rolling-restore block
         # stay out of the candidate set (no double injection in one round)
         if exclude_document_ids:
-            conds.append(
-                f"document_id <> ALL({p.add(list(exclude_document_ids))})"
-            )
+            conds.append(f"document_id <> ALL({p.add(list(exclude_document_ids))})")
 
         # Fallback filter: when conds ends up empty (e.g. scope=session with
         # no session_id and cross_session off — the wide-recall path),
@@ -951,9 +943,7 @@ class MemoryDatabase(MemoryBackend):
                 params.append(current_platform)
                 plat_sql = f" AND platform = ${len(params)}"
             type_sql = (
-                "group_id <> ''"
-                if current_session_type == "gm"
-                else "group_id = ''"
+                "group_id <> ''" if current_session_type == "gm" else "group_id = ''"
             )
             excluded_sql = f"NOT (session_id = $1{plat_sql} AND {type_sql})"
         age_sql = ""
@@ -1356,11 +1346,7 @@ class MemoryDatabase(MemoryBackend):
                 f"ORDER BY c.updated_at DESC LIMIT {top_ph}"
             )
         else:
-            vec = (
-                embedding
-                if isinstance(embedding, str)
-                else vector_literal(embedding)
-            )
+            vec = embedding if isinstance(embedding, str) else vector_literal(embedding)
             vec_ph = p.add(vec)
             top_ph = p.add(top_k)
             sql = (
@@ -1529,8 +1515,12 @@ class MemoryDatabase(MemoryBackend):
                     cluster_id,
                     row["score"],
                 )
-                return {"action": "merge", "cluster_id": row["id"],
-                        "score": row["score"], "status": row["status"]}
+                return {
+                    "action": "merge",
+                    "cluster_id": row["id"],
+                    "score": row["score"],
+                    "status": row["status"],
+                }
 
             if action == "create":
                 row = await conn.fetchrow(
@@ -1587,8 +1577,12 @@ class MemoryDatabase(MemoryBackend):
                         ),
                         row["id"],
                     )
-                return {"action": "create", "cluster_id": row["id"],
-                        "score": row["score"], "status": row["status"]}
+                return {
+                    "action": "create",
+                    "cluster_id": row["id"],
+                    "score": row["score"],
+                    "status": row["status"],
+                }
 
             # action == "replace": the new cluster inherits the old
             # cluster's score and the old one demotes to replaced
@@ -1669,10 +1663,14 @@ class MemoryDatabase(MemoryBackend):
                 ),
                 row["id"],
             )
-            return {"action": "replace", "cluster_id": row["id"],
-                    "score": row["score"], "status": row["status"],
-                    "replaced_cluster_id": cluster_id,
-                    "replaced_score": old["score"]}
+            return {
+                "action": "replace",
+                "cluster_id": row["id"],
+                "score": row["score"],
+                "status": row["status"],
+                "replaced_cluster_id": cluster_id,
+                "replaced_score": old["score"],
+            }
 
     async def decay_pass(
         self,
@@ -1749,7 +1747,11 @@ class MemoryDatabase(MemoryBackend):
                 "CASE WHEN c.evidence_count >= $2 AND c.contradicted_at IS NULL "
                 "AND c.score * $1 < $3 THEN $3 ELSE c.score * $1 END"
             )
-            decay_params: tuple = (decay_factor, sticky_evidence_count, demote_threshold)
+            decay_params: tuple = (
+                decay_factor,
+                sticky_evidence_count,
+                demote_threshold,
+            )
         else:
             score_expr = "c.score * $1"
             decay_params = (decay_factor,)
@@ -2052,13 +2054,16 @@ class MemoryDatabase(MemoryBackend):
                 """
             )
         return [
-            (r["platform"], r["canonical_statement"],
-             # None only appears when both time columns are NULL (unreachable
-             # under the current schema, occurred_at NOT NULL); the oldest-
-             # time fallback keeps None out of alias_upsert, where a raised
-             # error would poison the whole batch — same semantics as the
-             # sqlite fetch_fact_code_sources
-             r["last_seen"] or datetime.min.replace(tzinfo=timezone.utc))
+            (
+                r["platform"],
+                r["canonical_statement"],
+                # None only appears when both time columns are NULL (unreachable
+                # under the current schema, occurred_at NOT NULL); the oldest-
+                # time fallback keeps None out of alias_upsert, where a raised
+                # error would poison the whole batch — same semantics as the
+                # sqlite fetch_fact_code_sources
+                r["last_seen"] or datetime.min.replace(tzinfo=timezone.utc),
+            )
             for r in rows
         ]
 
@@ -2222,9 +2227,7 @@ class MemoryDatabase(MemoryBackend):
             return
         rows, stopped = filter_stopword_rows(rows, label_stopwords)
         if stopped:
-            logger.info(
-                "关系边写侧停用拦截 %d 条（label 命中停用表）", stopped
-            )
+            logger.info("关系边写侧停用拦截 %d 条（label 命中停用表）", stopped)
         if not rows:
             return
         # Echo pre-check and the write must share one connection (fix
@@ -2415,8 +2418,7 @@ class MemoryDatabase(MemoryBackend):
             isinstance(bot_keys, (str, bytes)) and bot_keys
         ):
             raise TypeError(
-                "fetch_active_edges 收 \"platform:uid\" 复合键列表，"
-                "不接受单值字符串"
+                'fetch_active_edges 收 "platform:uid" 复合键列表，不接受单值字符串'
             )
         keys = [str(k or "") for k in (node_keys or []) if k]
         bots = sorted(str(k or "") for k in (bot_keys or []) if k)
@@ -2693,8 +2695,7 @@ class MemoryDatabase(MemoryBackend):
             Cluster rows (id/platform/user_id/canonical_statement/
             occurred_at).
         """
-        sql = (
-            """
+        sql = """
             SELECT id, platform, user_id, canonical_statement, occurred_at
             FROM memory_fact_cluster
             WHERE status IN ('active', 'profiled')
@@ -2702,7 +2703,6 @@ class MemoryDatabase(MemoryBackend):
               AND id > $1
             ORDER BY id
             """
-        )
         params: list = [int(after_id)]
         if limit is not None:
             sql += " LIMIT $2"
@@ -3162,10 +3162,19 @@ class MemoryDatabase(MemoryBackend):
                     memory_persona_fact_raw.display_name)
                 RETURNING id
                 """,
-                document_id, platform, user_id,
-                related_user_ids, display_name, category, statement,
-                confidence, session_id, group_id, evidence_key,
-                _ensure_tz(occurred_at), vector_literal(embedding),
+                document_id,
+                platform,
+                user_id,
+                related_user_ids,
+                display_name,
+                category,
+                statement,
+                confidence,
+                session_id,
+                group_id,
+                evidence_key,
+                _ensure_tz(occurred_at),
+                vector_literal(embedding),
             )
         return int(row["id"]) if row else None
 
@@ -3198,9 +3207,7 @@ class MemoryDatabase(MemoryBackend):
         if only_inactive:
             statuses = ("replaced", "dead", "pending_uncertain")
         elif include_inactive:
-            statuses = (
-                ("active", "profiled", "replaced", "dead", "pending_uncertain")
-            )
+            statuses = ("active", "profiled", "replaced", "dead", "pending_uncertain")
         else:
             statuses = ("active", "profiled")
         p = _Params(vector_literal(query_vec))
@@ -3274,9 +3281,7 @@ class MemoryDatabase(MemoryBackend):
         if user_id:
             owner_conds.append(f"user_id = ${len(owner_args) + 2}")
             owner_args.append(user_id)
-        owner_clause = (
-            " AND " + " AND ".join(owner_conds) if owner_conds else ""
-        )
+        owner_clause = " AND " + " AND ".join(owner_conds) if owner_conds else ""
         async with self.pool.acquire() as conn, conn.transaction():
             if action == "drop":
                 row = await conn.fetchrow(
@@ -3365,9 +3370,7 @@ class MemoryDatabase(MemoryBackend):
             "replaced_by": row["replaced_by"],
         }
 
-    async def restore_summary(
-        self, summary_id: int, session_id: str = ""
-    ) -> bool:
+    async def restore_summary(self, summary_id: int, session_id: str = "") -> bool:
         """Restore an archived summary (memory_correct reactivate / admin page op)."""
         session_cond = " AND session_id = $2" if session_id else ""
         async with self.pool.acquire() as conn:

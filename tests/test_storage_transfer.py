@@ -195,7 +195,13 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b"bad database")
             with self.assertRaises(targets.TransferError):
                 targets.sqlite_path(path.parent, None, "../test.db")
-            for name in ("a:b.db", "a\nb.db", "\tname.db", "x\x7f.sqlite", "\x00test.db"):
+            for name in (
+                "a:b.db",
+                "a\nb.db",
+                "\tname.db",
+                "x\x7f.sqlite",
+                "\x00test.db",
+            ):
                 with self.subTest(name=name), self.assertRaises(targets.TransferError):
                     targets.sqlite_path(path.parent, None, name)
             with self.assertRaises(targets.TransferError):
@@ -270,7 +276,9 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             return {"create": False}
 
         with patch.object(jobs, "pg_check", check):
-            preview = asyncio.create_task(self.jobs.preview({"dsn": "postgresql://user@host/db"}))
+            preview = asyncio.create_task(
+                self.jobs.preview({"dsn": "postgresql://user@host/db"})
+            )
             await asyncio.wait_for(started.wait(), 1)
             close = asyncio.create_task(self.jobs.close())
             await asyncio.sleep(0)
@@ -463,8 +471,17 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
                     await targets.pg_check(daily, True, execute=execute, admin_dsn=dsn)
             await admin.execute("GRANT CONNECT ON DATABASE postgres TO PUBLIC")
             with self.assertRaises(jobs.asyncpg.InvalidAuthorizationSpecificationError):
-                await targets.pg_check(daily.replace(user_password, "invalid"), True, execute=True, admin_dsn=dsn)
-            self.assertFalse(await admin.fetchval("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname='mem-test')"))
+                await targets.pg_check(
+                    daily.replace(user_password, "invalid"),
+                    True,
+                    execute=True,
+                    admin_dsn=dsn,
+                )
+            self.assertFalse(
+                await admin.fetchval(
+                    "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname='mem-test')"
+                )
+            )
         finally:
             await admin.close()
         async with p._db.pool.acquire() as c:

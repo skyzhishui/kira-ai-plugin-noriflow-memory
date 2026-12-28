@@ -130,7 +130,12 @@ ALL_TOOLS = _LEGACY_TOOLS + _PARITY_TOOLS
 # nori-side tools.py (module level: class-body genexpr lookups skip the
 # class scope)
 _ACTIVE_CATEGORIES = (
-    "identity", "stable", "preference", "commitment", "interaction", "naming",
+    "identity",
+    "stable",
+    "preference",
+    "commitment",
+    "interaction",
+    "naming",
 )
 _SEARCH_CATEGORIES = _ACTIVE_CATEGORIES
 _CATEGORY_HINTS = (
@@ -192,6 +197,7 @@ def _old_fact_hint(successor: object) -> str:
     step = f"下一版[簇{successor}]也可能已再次更正。" if successor else ""
     return f"旧说法已被替代。{step}请用 memory_search(target=fact) 重新核对本人的当前说法和编号。"
 
+
 # ---------------------------------------------------------------------------
 # Cross-session recent-summary injection (ported from nori #31: for DM
 # turns, prepend the current user's recent summaries from other sessions; the
@@ -201,10 +207,18 @@ def _old_fact_hint(successor: object) -> str:
 # recall alike)
 # ---------------------------------------------------------------------------
 _CHANNEL_NAMES = {
-    "qq": "QQ", "napcat": "QQ", "onebot": "QQ", "qq_official": "QQ",
-    "qq official": "QQ", "telegram": "Telegram", "discord": "Discord",
-    "bilibili": "哔哩哔哩", "weixin_oc": "微信", "weixinoc": "微信",
-    "webchat": "Web", "web": "Web",
+    "qq": "QQ",
+    "napcat": "QQ",
+    "onebot": "QQ",
+    "qq_official": "QQ",
+    "qq official": "QQ",
+    "telegram": "Telegram",
+    "discord": "Discord",
+    "bilibili": "哔哩哔哩",
+    "weixin_oc": "微信",
+    "weixinoc": "微信",
+    "webchat": "Web",
+    "web": "Web",
 }
 
 
@@ -282,7 +296,9 @@ def _format_cross_session_entry(row: dict, *, now: datetime, tz, limit: int) -> 
         absolute = format_datetime(local)
         relative = relative_time_precise(occurred, now)
         time_text = (
-            f"{absolute}（{relative}）" if absolute and relative else absolute or relative
+            f"{absolute}（{relative}）"
+            if absolute and relative
+            else absolute or relative
         )
     else:
         time_text = ""
@@ -363,6 +379,7 @@ def build_cross_session_block(
     block = "\n\n".join([preamble, *entries])
     return block, injected_ids
 
+
 # History window line count in the encode input (same as upstream nori)
 _HISTORY_WINDOW_LINES = 10
 # Per-session rolling line cache cap (the history window is drawn from
@@ -388,17 +405,32 @@ _RELATION_BACKFILL_SCHEMA = {
                 "type": "object",
                 "properties": {
                     "cluster_id": {"type": "integer", "description": "来源簇 ID"},
-                    "subject_user_id": {"type": "string", "description": "关系持有方 uid"},
-                    "subject_display_name": {"type": "string", "description": "持有方名字"},
+                    "subject_user_id": {
+                        "type": "string",
+                        "description": "关系持有方 uid",
+                    },
+                    "subject_display_name": {
+                        "type": "string",
+                        "description": "持有方名字",
+                    },
                     "object_user_id": {"type": "string", "description": "关系对象 uid"},
-                    "object_display_name": {"type": "string", "description": "对象名字"},
-                    "label": {"type": "string", "description": "关系词（陈述原文词形）"},
+                    "object_display_name": {
+                        "type": "string",
+                        "description": "对象名字",
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "关系词（陈述原文词形）",
+                    },
                     "statement": {"type": "string", "description": "一句完整陈述"},
                     "confidence": {"type": "string", "enum": ["high", "medium"]},
                 },
                 "required": [
-                    "cluster_id", "subject_user_id", "object_user_id",
-                    "label", "statement",
+                    "cluster_id",
+                    "subject_user_id",
+                    "object_user_id",
+                    "label",
+                    "statement",
                 ],
             },
         }
@@ -535,9 +567,7 @@ def _build_config(raw: dict) -> LocalMemoryConfig:
         recall_top_k=_cfg_int(raw, "recall_top_k", 5),
         recall_relevance_threshold=_cfg_float(raw, "recall_relevance_threshold", 0.0),
         recall_max_tokens=_cfg_int(raw, "recall_max_tokens", 2048),
-        recall_time_decay_enabled=_cfg_bool(
-            raw, "recall_time_decay_enabled", False
-        ),
+        recall_time_decay_enabled=_cfg_bool(raw, "recall_time_decay_enabled", False),
         recall_time_decay_half_life_days=_cfg_float(
             raw, "recall_time_decay_half_life_days", 90.0
         ),
@@ -570,12 +600,8 @@ def _build_config(raw: dict) -> LocalMemoryConfig:
             raw, "relation_bot_edge_min_evidence", 2
         ),
         relation_inject_enabled=_cfg_bool(raw, "relation_inject_enabled", False),
-        relation_inject_max_neighbors=_cfg_int(
-            raw, "relation_inject_max_neighbors", 2
-        ),
-        relation_inject_max_profiles=_cfg_int(
-            raw, "relation_inject_max_profiles", 2
-        ),
+        relation_inject_max_neighbors=_cfg_int(raw, "relation_inject_max_neighbors", 2),
+        relation_inject_max_profiles=_cfg_int(raw, "relation_inject_max_profiles", 2),
         relation_inject_max_lines=_cfg_int(raw, "relation_inject_max_lines", 3),
         relation_label_stopwords=_cfg_strlist(
             raw, "relation_label_stopwords", ["朋友", "认识", "熟人", "网友"]
@@ -599,9 +625,7 @@ def _build_config(raw: dict) -> LocalMemoryConfig:
         cross_session_summary_enabled=_cfg_bool(
             raw, "cross_session_summary_enabled", False
         ),
-        cross_session_summary_top_k=_cfg_int(
-            raw, "cross_session_summary_top_k", 2
-        ),
+        cross_session_summary_top_k=_cfg_int(raw, "cross_session_summary_top_k", 2),
         cross_session_summary_max_chars=_cfg_int(
             raw, "cross_session_summary_max_chars", 1500
         ),
@@ -611,12 +635,8 @@ def _build_config(raw: dict) -> LocalMemoryConfig:
         failure_threshold=_cfg_int(raw, "failure_threshold", 5),
         recovery_seconds=_cfg_float(raw, "recovery_seconds", 60.0),
         tool_scope_locked=_cfg_bool(raw, "tool_scope_locked", True),
-        summary_lifecycle_enabled=_cfg_bool(
-            raw, "summary_lifecycle_enabled", False
-        ),
-        summary_lifecycle_grace_days=_cfg_int(
-            raw, "summary_lifecycle_grace_days", 30
-        ),
+        summary_lifecycle_enabled=_cfg_bool(raw, "summary_lifecycle_enabled", False),
+        summary_lifecycle_grace_days=_cfg_int(raw, "summary_lifecycle_grace_days", 30),
         summary_lifecycle_half_life_days=_cfg_float(
             raw, "summary_lifecycle_half_life_days", 90.0
         ),
@@ -696,7 +716,8 @@ def _try_build_config(raw: dict) -> LocalMemoryConfig:
                 break  # nothing valid to drop: default combo itself invalid
             logger.warning(
                 "跨字段校验失败（迟滞带/池边界等组合非法），仅回退该组涉及的"
-                "配置键（其余配置保留）：%s", sorted(group & set(cleaned)),
+                "配置键（其余配置保留）：%s",
+                sorted(group & set(cleaned)),
             )
             cleaned = {k: v for k, v in cleaned.items() if k not in group}
         except Exception as exc:
@@ -706,9 +727,7 @@ def _try_build_config(raw: dict) -> LocalMemoryConfig:
     # outside the except block here, so sys.exc_info() is cleared (the
     # round-exhaustion path has no active exception at all) - without
     # last_exc the stack needed for diagnosis would be lost
-    logger.warning(
-        "配置项越界且逐项回退失败，全部回退默认值", exc_info=last_exc
-    )
+    logger.warning("配置项越界且逐项回退失败，全部回退默认值", exc_info=last_exc)
     return LocalMemoryConfig(dsn=_cfg_str(raw, "dsn"))
 
 
@@ -717,7 +736,7 @@ class _CachedLine:
     """One line of the rolling line cache: envelope line + attribution metadata (used by the turn signal to rebuild incremental batches)."""
 
     line: str
-    uid: str = ""          # speaker's bare uid (empty for bot lines)
+    uid: str = ""  # speaker's bare uid (empty for bot lines)
     platform: str = ""
     is_bot: bool = False
     # Anchor data in the cache for the entity-dictionary path and the
@@ -852,7 +871,9 @@ class NoriflowMemoryPlugin(BasePlugin):
         self._retain_sweep_task: asyncio.Task | None = None
         self._retain_erasure_generation: dict[tuple[str, str], int] = {}
         self._retain_erasing_users: set[tuple[str, str]] = set()
-        self._retain_task_states: dict[asyncio.Task, tuple[str, _RetainState | None]] = {}
+        self._retain_task_states: dict[
+            asyncio.Task, tuple[str, _RetainState | None]
+        ] = {}
         self._retain_delete_retry: dict[str, datetime] = {}
 
     # ------------------------------------------------------------------
@@ -892,9 +913,7 @@ class NoriflowMemoryPlugin(BasePlugin):
             # no table rebuild); the DB file defaults to
             # <plugin data dir>/memory.sqlite3
             if not config.sqlite_path:
-                config.sqlite_path = str(
-                    self._plugin_data_dir() / "memory.sqlite3"
-                )
+                config.sqlite_path = str(self._plugin_data_dir() / "memory.sqlite3")
             db = SQLiteMemoryDatabase(config)
             migrations_dir = "migrations_sqlite"
         else:
@@ -912,9 +931,7 @@ class NoriflowMemoryPlugin(BasePlugin):
             migrations_dir = "migrations"
         try:
             await db.connect()
-            await db.apply_migrations(
-                Path(__file__).resolve().parent / migrations_dir
-            )
+            await db.apply_migrations(Path(__file__).resolve().parent / migrations_dir)
         except Exception:
             logger.warning("记忆库连接/迁移失败，记忆功能关闭", exc_info=True)
             await db.close()
@@ -948,10 +965,7 @@ class NoriflowMemoryPlugin(BasePlugin):
         # upsert / snapshot write await) would write pending/table rows only
         # **after** the restore below, overwriting the just-restored data.
         handler_deadline = time.monotonic() + 5.0
-        while (
-            self._retain_handler_active > 0
-            and time.monotonic() < handler_deadline
-        ):
+        while self._retain_handler_active > 0 and time.monotonic() < handler_deadline:
             await asyncio.sleep(0.05)
         # Reset the in-flight handler count too: after terminate's wait times
         # out it may remain non-zero (extreme case of a truly stuck handler),
@@ -1144,7 +1158,9 @@ class NoriflowMemoryPlugin(BasePlugin):
         # self._bot_user_id/_bot_nickname when triggered)
         self._relation_controller = BackfillController(
             factory=(
-                self._make_relation_backfill if self._fast_llm is not None else (lambda: None)
+                self._make_relation_backfill
+                if self._fast_llm is not None
+                else (lambda: None)
             )
         )
 
@@ -1183,10 +1199,14 @@ class NoriflowMemoryPlugin(BasePlugin):
             try:
                 bus.subscribe("session_memory_updated", self._mem_handler)
             except Exception:
-                logger.warning("回合完成信号订阅失败（自动 retain 不触发）", exc_info=True)
+                logger.warning(
+                    "回合完成信号订阅失败（自动 retain 不触发）", exc_info=True
+                )
                 self._mem_handler = None
         else:
-            logger.warning("ctx.event_bus 不可用：回合完成信号无法订阅，自动 retain 不触发")
+            logger.warning(
+                "ctx.event_bus 不可用：回合完成信号无法订阅，自动 retain 不触发"
+            )
         self._retain_sweep_task = asyncio.create_task(self._retain_sweep_loop())
         if not self._allowed_user_ids() and not self._allowed_session_ids():
             # fail-closed: both whitelists empty keeps the proactive tools
@@ -1200,8 +1220,7 @@ class NoriflowMemoryPlugin(BasePlugin):
             "noriflow-memory 已就绪: backend=%s(%s), pool=%d-%d(timeout=%ss), "
             "embedding=%s, rerank=%s, encoder=%s, merge=%s, persona=on(确定性拼装)",
             self._backend_name,
-            self._config.sqlite_path
-            if self._backend_name == "sqlite" else "dsn",
+            self._config.sqlite_path if self._backend_name == "sqlite" else "dsn",
             config.pool_min,
             config.pool_max,
             config.db_command_timeout,
@@ -1284,7 +1303,9 @@ class NoriflowMemoryPlugin(BasePlugin):
             # table-row snapshots)
             done, pending = await asyncio.wait(self._retain_tasks, timeout=4.0)
             if pending:
-                logger.warning("terminate: %d 个 retain 任务超时未完成，取消", len(pending))
+                logger.warning(
+                    "terminate: %d 个 retain 任务超时未完成，取消", len(pending)
+                )
                 for task in pending:
                     task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
@@ -1347,9 +1368,7 @@ class NoriflowMemoryPlugin(BasePlugin):
         does not block assembly). Returns None if neither is configured.
         """
         config = self._config
-        override = (
-            (config.embedding_model or "").strip() if config is not None else ""
-        )
+        override = (config.embedding_model or "").strip() if config is not None else ""
         if override:
             emb = None
             try:
@@ -1580,10 +1599,7 @@ class NoriflowMemoryPlugin(BasePlugin):
         if configured is None:
             configured = ALL_TOOLS
         disabled = set(ALL_TOOLS) - set(configured)
-        if (
-            self._config is None
-            or not self._config.memory_tools_enabled
-        ):
+        if self._config is None or not self._config.memory_tools_enabled:
             # The new trio (profile/lookup/correct) is managed by the
             # memory_tools_enabled master switch; the legacy trio is not
             disabled |= set(_PARITY_TOOLS)
@@ -1671,8 +1687,11 @@ class NoriflowMemoryPlugin(BasePlugin):
         session_type = str(getattr(session, "session_type", "") or "")
         if hasattr(kernel, "refresh_cross_session_memo"):
             kernel.refresh_cross_session_memo(
-                session.session_id, [], turn_id,
-                platform=platform, session_type=session_type,
+                session.session_id,
+                [],
+                turn_id,
+                platform=platform,
+                session_type=session_type,
             )
         # Whitelist (== "dm") rather than blacklist (!= "gm"): cross-session
         # summaries are a privacy-sensitive injection (the user's own other
@@ -1707,7 +1726,9 @@ class NoriflowMemoryPlugin(BasePlugin):
                     cs_rows = []
                 if cs_rows:
                     cs_block, cs_injected_ids = build_cross_session_block(
-                        _resolve_summary_platforms(cs_rows, getattr(self.ctx, "adapter_mgr", None)),
+                        _resolve_summary_platforms(
+                            cs_rows, getattr(self.ctx, "adapter_mgr", None)
+                        ),
                         now=datetime.now(timezone.utc),
                         tz=kernel._local_tz(),
                         budget=self._config.cross_session_summary_max_chars,
@@ -1716,7 +1737,9 @@ class NoriflowMemoryPlugin(BasePlugin):
                     if cs_block:
                         logger.debug(
                             "跨会话摘要注入 %d 条，%d 字，文档 ID=%s",
-                            len(cs_injected_ids), len(cs_block), cs_injected_ids,
+                            len(cs_injected_ids),
+                            len(cs_block),
+                            cs_injected_ids,
                         )
                         inject_prompts.append(
                             Prompt(
@@ -1748,8 +1771,11 @@ class NoriflowMemoryPlugin(BasePlugin):
                         # one turn of lag) -- so there is no blind-spot window
                         # unique to this path.
                         kernel.refresh_cross_session_memo(
-                            session.session_id, cs_injected_ids, turn_id,
-                            platform=platform, session_type=session_type,
+                            session.session_id,
+                            cs_injected_ids,
+                            turn_id,
+                            platform=platform,
+                            session_type=session_type,
                         )
 
         if self._config.recent_rollout_enabled:
@@ -1801,9 +1827,7 @@ class NoriflowMemoryPlugin(BasePlugin):
             # private chat (any non-group session) is always True - the whole
             # conversation is addressed to the bot
             is_group = getattr(session, "session_type", "dm") == "gm"
-            bot_addressed = (
-                not is_group or self._bot_addressed(messages, session.sid)
-            )
+            bot_addressed = not is_group or self._bot_addressed(messages, session.sid)
             hints = None
             if entity_entries or bot_addressed:
                 hints = kernel.make_recall_hints(
@@ -2166,8 +2190,11 @@ class NoriflowMemoryPlugin(BasePlugin):
             if not line.uid or line.uid == self._bot_user_id:
                 continue
             ts = line.timestamp or now
-            raw.extend((line.platform, line.uid, name, ts)
-                       for name in (line.nickname, line.cardname) if name)
+            raw.extend(
+                (line.platform, line.uid, name, ts)
+                for name in (line.nickname, line.cardname)
+                if name
+            )
         if not raw:
             return
         try:
@@ -2177,7 +2204,9 @@ class NoriflowMemoryPlugin(BasePlugin):
             await self._db.alias_upsert(rows)
             kernel.alias_store.apply_rows(rows)
         except Exception:
-            logger.warning("持久别名批次 upsert 失败（跳过，不影响 retain）", exc_info=True)
+            logger.warning(
+                "持久别名批次 upsert 失败（跳过，不影响 retain）", exc_info=True
+            )
 
     @staticmethod
     def _trigger_identity(messages: list) -> tuple[str, str]:
@@ -2238,10 +2267,7 @@ class NoriflowMemoryPlugin(BasePlugin):
         )
         self._append_history(
             session.sid,
-            str(
-                getattr(msg, "message_id", "")
-                or f"_anon{next(self._anon_msg_seq)}"
-            ),
+            str(getattr(msg, "message_id", "") or f"_anon{next(self._anon_msg_seq)}"),
             line,
             uid=uid,
             platform=str(getattr(session, "adapter_name", "") or ""),
@@ -2325,7 +2351,9 @@ class NoriflowMemoryPlugin(BasePlugin):
             if generation == self._retain_handler_generation:
                 self._retain_handler_active -= 1
 
-    async def _on_session_memory_updated_impl(self, event, *, snapshot_only: bool = False) -> None:
+    async def _on_session_memory_updated_impl(
+        self, event, *, snapshot_only: bool = False
+    ) -> None:
         """Round-end signal -> take one unconsumed increment batch and encode it.
 
         The host emits this exactly once after every conversation round
@@ -2364,8 +2392,7 @@ class NoriflowMemoryPlugin(BasePlugin):
         # - no memory value, so they are marked consumed and dropped, staying
         # in the cache history only as context for later batches)
         user_delta = [
-            (k, v) for k, v in delta
-            if not v.is_bot and v.uid != self._bot_user_id
+            (k, v) for k, v in delta if not v.is_bot and v.uid != self._bot_user_id
         ]
         if not user_delta:
             return
@@ -2399,7 +2426,9 @@ class NoriflowMemoryPlugin(BasePlugin):
             bot_lines=[v.line for _, v in delta if v.is_bot],
         )
         state._retain_first_ts = state.timestamp
-        erase_generation = self._retain_erasure_generation.get((adapter, state.user_id), 0)
+        erase_generation = self._retain_erasure_generation.get(
+            (adapter, state.user_id), 0
+        )
         state._retain_erasure_generation = erase_generation
         state._retain_user_generations = {
             (platform, uid): self._retain_erasure_generation.get((platform, uid), 0)
@@ -2457,9 +2486,7 @@ class NoriflowMemoryPlugin(BasePlugin):
                 # the turn completion signal on DB I/O. A timeout only loses
                 # the table row backup; in-memory pending is still encoded by
                 # terminate's force flush
-                await asyncio.wait_for(
-                    self._save_retain_pending(sid), timeout=3.0
-                )
+                await asyncio.wait_for(self._save_retain_pending(sid), timeout=3.0)
             except Exception:
                 logger.warning(
                     "停机期间 retain pending 快照保存失败（本轮可能丢失）: session=%s",
@@ -2629,10 +2656,14 @@ class NoriflowMemoryPlugin(BasePlugin):
         return key == (state.platform, state.user_id) or key in state.participants
 
     def _retain_state_erased(self, state: _RetainState) -> bool:
-        generations = getattr(state, "_retain_user_generations", {
-            key: int(getattr(state, "_retain_erasure_generation", 0))
-            for key in {*state.participants, (state.platform, state.user_id)}
-        })
+        generations = getattr(
+            state,
+            "_retain_user_generations",
+            {
+                key: int(getattr(state, "_retain_erasure_generation", 0))
+                for key in {*state.participants, (state.platform, state.user_id)}
+            },
+        )
         return any(
             key in self._retain_erasing_users
             or self._retain_erasure_generation.get(key, 0) != generation
@@ -2727,7 +2758,9 @@ class NoriflowMemoryPlugin(BasePlugin):
                 await self._delete_retain_pending(sid, cutoff)
                 self._retain_delete_retry.pop(sid, None)
             except Exception:
-                logger.warning("retain pending 删除重试失败: session=%s", sid, exc_info=True)
+                logger.warning(
+                    "retain pending 删除重试失败: session=%s", sid, exc_info=True
+                )
         # The clock read must come after the restore: re-restore has DB
         # fetch await points; reading earlier would subtract the restore time
         # from the "age", misjudging just-over-age batches as not yet
@@ -2762,9 +2795,7 @@ class NoriflowMemoryPlugin(BasePlugin):
             except RuntimeError:
                 logger.warning("旧攒批巡检任务取消失败（事件循环已关闭）")
         if self._retain_tasks:
-            done, pending = await asyncio.wait(
-                self._retain_tasks, timeout=task_timeout
-            )
+            done, pending = await asyncio.wait(self._retain_tasks, timeout=task_timeout)
             for task in pending:
                 task.cancel()
             if pending:
@@ -2846,7 +2877,10 @@ class NoriflowMemoryPlugin(BasePlugin):
             consumed.difference_update(delta_keys)
 
     async def _do_retain(
-        self, state: _RetainState, sid: str = "", delta_keys: set[str] | None = None,
+        self,
+        state: _RetainState,
+        sid: str = "",
+        delta_keys: set[str] | None = None,
         durable: bool = False,
     ) -> None:
         """Assemble the encoding input and write (Semaphore rate-limited).
@@ -2879,7 +2913,9 @@ class NoriflowMemoryPlugin(BasePlugin):
             try:
                 await self._delete_retain_pending(sid, self._retain_row_ts.get(sid))
             except Exception:
-                logger.warning("用户擦除后清理 retain pending 失败: session=%s", sid, exc_info=True)
+                logger.warning(
+                    "用户擦除后清理 retain pending 失败: session=%s", sid, exc_info=True
+                )
             return
         if kernel is None:
             if not durable:
@@ -2958,7 +2994,8 @@ class NoriflowMemoryPlugin(BasePlugin):
             # restart; the exception must not escape the task either ("Task
             # exception was never retrieved")
             logger.warning(
-                "retain pending 快照合并失败（保留表行待重放）: session=%s", sid,
+                "retain pending 快照合并失败（保留表行待重放）: session=%s",
+                sid,
                 exc_info=True,
             )
             return
@@ -2980,7 +3017,9 @@ class NoriflowMemoryPlugin(BasePlugin):
                     self._retain_delete_retry[sid] = cutoff
                 raise
             except Exception:
-                logger.warning("retain pending 快照删除失败（重启恢复时重放）", exc_info=True)
+                logger.warning(
+                    "retain pending 快照删除失败（重启恢复时重放）", exc_info=True
+                )
                 cutoff = self._retain_row_ts.get(sid)
                 if cutoff is not None:
                     self._retain_delete_retry[sid] = cutoff
@@ -2988,7 +3027,9 @@ class NoriflowMemoryPlugin(BasePlugin):
             try:
                 await self._save_retain_pending(sid)
             except Exception:
-                logger.warning("retain pending 快照刷新失败（重启恢复时重放）", exc_info=True)
+                logger.warning(
+                    "retain pending 快照刷新失败（重启恢复时重放）", exc_info=True
+                )
 
     async def _reseat_pending_batch(self, sid: str, state: _RetainState) -> None:
         """Failure reseat: merge the batch back into in-memory pending (synchronous, no await points) + rewrite the table row.
@@ -3031,7 +3072,9 @@ class NoriflowMemoryPlugin(BasePlugin):
         try:
             await self._save_retain_pending(sid)
         except Exception:
-            logger.warning("retain pending 失败回座快照保存失败（内存保留）", exc_info=True)
+            logger.warning(
+                "retain pending 失败回座快照保存失败（内存保留）", exc_info=True
+            )
 
     @staticmethod
     def _merge_retain_states(old: _RetainState, new: _RetainState) -> _RetainState:
@@ -3055,7 +3098,9 @@ class NoriflowMemoryPlugin(BasePlugin):
         """
         # Caller order may reflect alias I/O completion, not round arrival.
         # Round anchors/history are frozen before that await in the handler.
-        if NoriflowMemoryPlugin._state_sort_key(new) < NoriflowMemoryPlugin._state_sort_key(old):
+        if NoriflowMemoryPlugin._state_sort_key(
+            new
+        ) < NoriflowMemoryPlugin._state_sort_key(old):
             old, new = new, old
         participants = list(old.participants)
         seen = set(participants)
@@ -3064,9 +3109,12 @@ class NoriflowMemoryPlugin(BasePlugin):
                 seen.add(participant)
                 participants.append(participant)
         state = _RetainState(
-            session_id=new.session_id, platform=new.platform,
-            group_id=new.group_id, user_id=old.user_id or new.user_id,
-            timestamp=new.timestamp, participants=participants,
+            session_id=new.session_id,
+            platform=new.platform,
+            group_id=new.group_id,
+            user_id=old.user_id or new.user_id,
+            timestamp=new.timestamp,
+            participants=participants,
             # Copy it: referencing the old batch's list directly would let
             # later in-place edits of the old state silently mutate the
             # merged batch (history window distortion)
@@ -3128,6 +3176,7 @@ class NoriflowMemoryPlugin(BasePlugin):
 
         Replace NUL only in the recovery copy, not the live encoding state.
         """
+
         def sanitize(value):
             if isinstance(value, str):
                 return value.replace("\x00", "�")
@@ -3138,8 +3187,10 @@ class NoriflowMemoryPlugin(BasePlugin):
             return value
 
         return {
-            "session_id": sanitize(state.session_id), "platform": sanitize(state.platform),
-            "group_id": sanitize(state.group_id), "user_id": sanitize(state.user_id),
+            "session_id": sanitize(state.session_id),
+            "platform": sanitize(state.platform),
+            "group_id": sanitize(state.group_id),
+            "user_id": sanitize(state.user_id),
             "timestamp": state.timestamp.isoformat(),
             "first_ts": self._state_first_ts(state).isoformat(),
             "participants": sanitize(state.participants),
@@ -3358,7 +3409,9 @@ class NoriflowMemoryPlugin(BasePlugin):
                     # newer row (restart backup loses the newest content +
                     # cutoff regression)
                     "WHERE excluded.updated_at > memory_retain_pending.updated_at",
-                    sid, payload, now.isoformat(timespec="microseconds"),
+                    sid,
+                    payload,
+                    now.isoformat(timespec="microseconds"),
                 )
             else:
                 await conn.execute(
@@ -3366,7 +3419,9 @@ class NoriflowMemoryPlugin(BasePlugin):
                     "VALUES ($1,$2::jsonb,$3) ON CONFLICT(session_key) DO UPDATE SET "
                     "payload=EXCLUDED.payload, updated_at=EXCLUDED.updated_at "
                     "WHERE EXCLUDED.updated_at > memory_retain_pending.updated_at",
-                    sid, payload, now,
+                    sid,
+                    payload,
+                    now,
                 )
         # The registered row timestamp only moves forward (never regress
         # cutoff under concurrent out-of-order saves; it was registered
@@ -3390,11 +3445,14 @@ class NoriflowMemoryPlugin(BasePlugin):
                 await self._delete_retain_pending(sid, now)
         except Exception:
             logger.warning(
-                "retain pending 快照写后复查失败（可能残留行）: session=%s", sid,
+                "retain pending 快照写后复查失败（可能残留行）: session=%s",
+                sid,
                 exc_info=True,
             )
 
-    async def _delete_retain_pending(self, sid: str, cutoff: datetime | None = None) -> None:
+    async def _delete_retain_pending(
+        self, sid: str, cutoff: datetime | None = None
+    ) -> None:
         """Delete the batching table row (conditional delete: only rows not newer than cutoff).
 
         cutoff = the snapshot row's write timestamp (in _retain_row_ts) taken
@@ -3424,13 +3482,15 @@ class NoriflowMemoryPlugin(BasePlugin):
                 await conn.execute(
                     "DELETE FROM memory_retain_pending "
                     "WHERE session_key=$1 AND updated_at <= $2",
-                    sid, limit.isoformat(timespec="microseconds"),
+                    sid,
+                    limit.isoformat(timespec="microseconds"),
                 )
             else:
                 await conn.execute(
                     "DELETE FROM memory_retain_pending "
                     "WHERE session_key=$1 AND updated_at <= $2",
-                    sid, limit,
+                    sid,
+                    limit,
                 )
         # Clear the cutoff only when this delete actually covered the
         # registered row: when the conditional delete misses (the table holds
@@ -3508,7 +3568,9 @@ class NoriflowMemoryPlugin(BasePlugin):
                         continue
                     sid = str(row["session_key"])
                     row_ts = self._row_timestamp(row)
-                    if row_ts is not None and row_ts == self._retain_restored_ts.get(sid):
+                    if row_ts is not None and row_ts == self._retain_restored_ts.get(
+                        sid
+                    ):
                         # Idempotency: this row was already loaded back by a
                         # restore - a re-restore that failed mid-way must not
                         # merge it again, otherwise the same batch's content
@@ -3521,10 +3583,10 @@ class NoriflowMemoryPlugin(BasePlugin):
                     existing = self._retain_pending.get(sid)
                     if existing is None:
                         self._retain_pending[sid] = state
-                    elif (
-                        self._state_sort_key(state) == self._state_sort_key(existing)
-                        and int(getattr(existing, "_retain_rounds", 1))
-                        >= int(getattr(state, "_retain_rounds", 1))
+                    elif self._state_sort_key(state) == self._state_sort_key(
+                        existing
+                    ) and int(getattr(existing, "_retain_rounds", 1)) >= int(
+                        getattr(state, "_retain_rounds", 1)
                     ):
                         # The table row is an **older snapshot** of in-memory
                         # pending (same batch: identical content anchor, and
@@ -3548,7 +3610,9 @@ class NoriflowMemoryPlugin(BasePlugin):
                         # conversation would enter both history and batch
                         # content (encoded twice). Same convention as
                         # _reseat_pending_batch / _pending_snapshot_for_row.
-                        if self._state_sort_key(state) <= self._state_sort_key(existing):
+                        if self._state_sort_key(state) <= self._state_sort_key(
+                            existing
+                        ):
                             merged_state = self._merge_retain_states(state, existing)
                         else:
                             merged_state = self._merge_retain_states(existing, state)
@@ -3589,7 +3653,9 @@ class NoriflowMemoryPlugin(BasePlugin):
                         # this row was already loaded back
                         self._retain_restored_ts[sid] = row_ts
                 except Exception:
-                    logger.warning("retain pending 快照行损坏（跳过该行）", exc_info=True)
+                    logger.warning(
+                        "retain pending 快照行损坏（跳过该行）", exc_info=True
+                    )
                     continue
             if rows:
                 # Clarified semantics: len(rows) is the **number of table
@@ -3647,13 +3713,24 @@ class NoriflowMemoryPlugin(BasePlugin):
         nickname: str = "",
         cardname: str = "",
         timestamp: datetime | None = None,
-        *, replay: bool = False,
+        *,
+        replay: bool = False,
     ) -> None:
         """Append a line, preserving its position relative to delayed turn boundaries."""
         if self._transfer.paused and not replay:
-            self._transfer.events.append((
-                sid, msg_key, line, uid, platform, is_bot, nickname, cardname, timestamp,
-            ))
+            self._transfer.events.append(
+                (
+                    sid,
+                    msg_key,
+                    line,
+                    uid,
+                    platform,
+                    is_bot,
+                    nickname,
+                    cardname,
+                    timestamp,
+                )
+            )
             return
         bucket = self._history.get(sid)
         if bucket is None:
@@ -3661,8 +3738,13 @@ class NoriflowMemoryPlugin(BasePlugin):
             self._history[sid] = bucket
         self._history.move_to_end(sid)
         bucket[msg_key] = _CachedLine(
-            line=line, uid=uid, platform=platform, is_bot=is_bot,
-            nickname=nickname, cardname=cardname, timestamp=timestamp,
+            line=line,
+            uid=uid,
+            platform=platform,
+            is_bot=is_bot,
+            nickname=nickname,
+            cardname=cardname,
+            timestamp=timestamp,
         )
         bucket.move_to_end(msg_key)
         while len(bucket) > _SESSION_CACHE_LIMIT:
@@ -3694,9 +3776,7 @@ class NoriflowMemoryPlugin(BasePlugin):
         bucket = self._history.get(sid)
         if not bucket:
             return []
-        lines = [
-            v.line for k, v in bucket.items() if k and k not in exclude_ids
-        ]
+        lines = [v.line for k, v in bucket.items() if k and k not in exclude_ids]
         return lines[-_HISTORY_WINDOW_LINES:]
 
     @staticmethod
@@ -3708,7 +3788,9 @@ class NoriflowMemoryPlugin(BasePlugin):
             elements = list(chain)
         except TypeError:
             elements = list(getattr(chain, "chain", None) or [])
-        parts = [getattr(ele, "text", "") or "" for ele in elements if isinstance(ele, Text)]
+        parts = [
+            getattr(ele, "text", "") or "" for ele in elements if isinstance(ele, Text)
+        ]
         return "".join(parts).strip()
 
     @staticmethod
@@ -3781,9 +3863,7 @@ class NoriflowMemoryPlugin(BasePlugin):
                 "的称呼一致（支持历史昵称变体）。"
             )
         if len(pairs) > 1:
-            candidates = "、".join(
-                f"{labels[(p, u)]}[{p}:{u}]" for p, u in pairs[:6]
-            )
+            candidates = "、".join(f"{labels[(p, u)]}[{p}:{u}]" for p, u in pairs[:6])
             return None, (
                 f"「{name}」命中多位成员：{candidates}。"
                 "请用更完整的名字或加上平台区分后重试。"
@@ -3827,9 +3907,15 @@ class NoriflowMemoryPlugin(BasePlugin):
         if not uid:
             msg = getattr(event, "message", None)
             sender = getattr(msg, "sender", None) if msg is not None else None
-            uid = str(getattr(sender, "user_id", "") or "") if sender is not None else ""
+            uid = (
+                str(getattr(sender, "user_id", "") or "") if sender is not None else ""
+            )
         session = getattr(event, "session", None)
-        plat = str(getattr(session, "adapter_name", "") or "") if session is not None else ""
+        plat = (
+            str(getattr(session, "adapter_name", "") or "")
+            if session is not None
+            else ""
+        )
         return uid, plat
 
     def _allowed_user_ids(self) -> list[str]:
@@ -3884,9 +3970,7 @@ class NoriflowMemoryPlugin(BasePlugin):
         session = getattr(event, "session", None)
         sid = str(getattr(session, "sid", "") or "") if session is not None else ""
         raw_id = (
-            str(getattr(session, "session_id", "") or "")
-            if session is not None
-            else ""
+            str(getattr(session, "session_id", "") or "") if session is not None else ""
         )
         platform = (
             str(getattr(session, "adapter_name", "") or "")
@@ -3896,7 +3980,9 @@ class NoriflowMemoryPlugin(BasePlugin):
         keys = self._session_whitelist_keys(sid, platform, raw_id)
         if keys & set(allowed):
             return None
-        return "权限不足：当前会话不在记忆工具白名单（allowed_sessions）内，无法调用该工具"
+        return (
+            "权限不足：当前会话不在记忆工具白名单（allowed_sessions）内，无法调用该工具"
+        )
 
     def _whitelist_denial(self, event, tool_name: str = "") -> str | None:
         """Code-level whitelist gate for the proactive memory tools.
@@ -3938,7 +4024,8 @@ class NoriflowMemoryPlugin(BasePlugin):
             logger.warning(
                 "记忆工具 %s 被白名单拦截（触发用户 %r 不在 allowed_users、"
                 "触发会话不在 allowed_sessions 内）",
-                tool_name, self._trigger_user(event)[0],
+                tool_name,
+                self._trigger_user(event)[0],
             )
         return "权限不足：当前用户不在记忆工具白名单（allowed_users / allowed_sessions）内，无法调用该工具"
 
@@ -3962,7 +4049,10 @@ class NoriflowMemoryPlugin(BasePlugin):
             "type": "object",
             "additionalProperties": False,
             "properties": {
-                "query": {"type": "string", "description": "简短线索。指名查事实时可省略。"},
+                "query": {
+                    "type": "string",
+                    "description": "简短线索。指名查事实时可省略。",
+                },
                 "target": {
                     "type": "string",
                     "enum": ["summary", "fact"],
@@ -3971,7 +4061,8 @@ class NoriflowMemoryPlugin(BasePlugin):
                 "category": {
                     "type": "string",
                     "enum": list(_SEARCH_CATEGORIES),
-                    "description": "仅 fact 可选，只筛事实，关系另附。" + _CATEGORY_HINTS,
+                    "description": "仅 fact 可选，只筛事实，关系另附。"
+                    + _CATEGORY_HINTS,
                 },
                 "name": {
                     "type": "string",
@@ -3987,7 +4078,10 @@ class NoriflowMemoryPlugin(BasePlugin):
                     "type": "string",
                     "description": "仅解锁时可指定会话，默认当前会话。",
                 },
-                "user_id": {"type": "string", "description": "仅解锁时可按账号跨会话检索。"},
+                "user_id": {
+                    "type": "string",
+                    "description": "仅解锁时可按账号跨会话检索。",
+                },
             },
             "required": [],
         },
@@ -4014,7 +4108,11 @@ class NoriflowMemoryPlugin(BasePlugin):
         if kernel is None or not self._ready:
             return "记忆功能未启用"
         error = _tool_text_error(
-            query=query, category=category, name=name, session_id=session_id, user_id=user_id,
+            query=query,
+            category=category,
+            name=name,
+            session_id=session_id,
+            user_id=user_id,
         )
         if error:
             return error
@@ -4062,9 +4160,9 @@ class NoriflowMemoryPlugin(BasePlugin):
         # tool scope intentionally uses the bare session_id for DB queries.
         # Keep both forms so name-based fact lookup uses the same key as the
         # recall/entity-hint path.
-        entity_sid = str(
-            getattr(getattr(event, "session", None), "sid", "") or ""
-        ) or sid
+        entity_sid = (
+            str(getattr(getattr(event, "session", None), "sid", "") or "") or sid
+        )
         if target == "fact":
             # Batch events need the trigger fallback. Only explicit unlocked
             # user queries may search by bare id across adapters.
@@ -4072,10 +4170,19 @@ class NoriflowMemoryPlugin(BasePlugin):
             if not uid:
                 uid = trigger_uid
                 plat = plat or session_platform
-            if not plat.strip() and (self._tool_scope_lock_enabled() or not (user_id or "").strip()):
+            if not plat.strip() and (
+                self._tool_scope_lock_enabled() or not (user_id or "").strip()
+            ):
                 return "错误：缺少平台或用户定位，拒绝检索（作用域锁定）。"
             return await self._tool_search_facts(
-                kernel, query, top_k, category, name, sid, uid, plat,
+                kernel,
+                query,
+                top_k,
+                category,
+                name,
+                sid,
+                uid,
+                plat,
                 entity_sid=entity_sid,
                 session_platform=session_platform,
                 trigger_uid=trigger_uid,
@@ -4101,8 +4208,12 @@ class NoriflowMemoryPlugin(BasePlugin):
         try:
             if sid:
                 items = await kernel.search(
-                    query=query, top_k=top_k, session_id=sid,
-                    user_id=uid, platform=plat, scope="session",
+                    query=query,
+                    top_k=top_k,
+                    session_id=sid,
+                    user_id=uid,
+                    platform=plat,
+                    scope="session",
                     cross_session=not self._config.summary_recall_session_scoped,
                     entity_user_keys=entity_keys or None,
                     entity_user_ids=entity_uids or None,
@@ -4118,7 +4229,10 @@ class NoriflowMemoryPlugin(BasePlugin):
                 # the tool results. session_id is ignored by scope=user
                 # filtering, so this only feeds the exclusion memo.
                 items = await kernel.search(
-                    query=query, top_k=top_k, user_id=uid, scope="user",
+                    query=query,
+                    top_k=top_k,
+                    user_id=uid,
+                    scope="user",
                     session_id=event_sid or sid,
                     turn_id=turn_id,
                     session_type=event_session_type,
@@ -4135,14 +4249,18 @@ class NoriflowMemoryPlugin(BasePlugin):
         lines = ["以下是过往对话的摘要，不能当作逐字原话。方括号内为文档 ID。"]
         for item in items:
             date = _tool_date(getattr(item, "timestamp", None))
-            lines.append(f"- [{item.id}] {date + ' · ' if date else ''}{str(item.content)[:400]}")
+            lines.append(
+                f"- [{item.id}] {date + ' · ' if date else ''}{str(item.content)[:400]}"
+            )
         return "\n".join(lines)
 
     def _owner_label(self, platform: str, uid: str, fallback_name: str = "") -> str:
         """Attribution label: the newest non-placeholder alias (uid); the dynamic name avoids hard-coding nickname drift."""
         name = ""
         kernel = self._memory_kernel
-        alias_store = getattr(kernel, "alias_store", None) if kernel is not None else None
+        alias_store = (
+            getattr(kernel, "alias_store", None) if kernel is not None else None
+        )
         if alias_store is not None:
             try:
                 name = str(alias_store.name_for(platform, uid) or "").strip()
@@ -4155,7 +4273,11 @@ class NoriflowMemoryPlugin(BasePlugin):
         return f"{name}（{uid}）" if name else f"（{uid}）"
 
     def _format_fact_rows(
-        self, rows: list[dict], platform: str, *, owner: tuple[str, str],
+        self,
+        rows: list[dict],
+        platform: str,
+        *,
+        owner: tuple[str, str],
         show_score: bool = False,
     ) -> str:
         """Share status markers and emit each applicable hint just once."""
@@ -4180,7 +4302,12 @@ class NoriflowMemoryPlugin(BasePlugin):
             elif status == "pending_uncertain" or row["category"] == "uncertain":
                 marker = "[尚未确认]"
                 hints.append("尚未确认的印象不能当作本人原话。")
-                if row["category"] == "uncertain" and uid and row_platform and (row_platform, uid) == owner:
+                if (
+                    row["category"] == "uncertain"
+                    and uid
+                    and row_platform
+                    and (row_platform, uid) == owner
+                ):
                     hints.append("猜测得到本人确认后，按实际类别写入并替换原编号。")
             if row.get("contradicted_at"):
                 marker += "[存疑]"
@@ -4231,9 +4358,7 @@ class NoriflowMemoryPlugin(BasePlugin):
         if name:
             if not sid:
                 return "错误：缺少会话定位，无法解析名字。"
-            resolved, hint = await self._resolve_tool_name(
-                entity_sid or sid, name
-            )
+            resolved, hint = await self._resolve_tool_name(entity_sid or sid, name)
             if resolved is None:
                 return hint
         elif not uid.strip():
@@ -4261,7 +4386,8 @@ class NoriflowMemoryPlugin(BasePlugin):
         relation_scope_note = ""
         if not target_platform:
             row_platforms = {
-                str(row.get("platform") or "") for row in rows
+                str(row.get("platform") or "")
+                for row in rows
                 if str(row.get("user_id") or "") == target_uid and row.get("platform")
             }
             if target_uid == trigger_uid and session_platform:
@@ -4277,7 +4403,10 @@ class NoriflowMemoryPlugin(BasePlugin):
                     target_platform = next(iter(row_platforms))
         relation_scope_missing = not target_platform
         facts = self._format_fact_rows(
-            rows, target_platform, owner=(session_platform, trigger_uid), show_score=True,
+            rows,
+            target_platform,
+            owner=(session_platform, trigger_uid),
+            show_score=True,
         )
 
         edges: list[dict] = []
@@ -4285,13 +4414,16 @@ class NoriflowMemoryPlugin(BasePlugin):
         if not relation_scope_missing:
             try:
                 edges = [
-                    dict(e) for e in await db.fetch_active_edges(
+                    dict(e)
+                    for e in await db.fetch_active_edges(
                         [f"{target_platform}:{target_uid}"]
                     )
                 ]
             except Exception:
                 relation_lookup_failed = True
-                logger.warning("memory_search 关系边查询失败（跳过关系小节）", exc_info=True)
+                logger.warning(
+                    "memory_search 关系边查询失败（跳过关系小节）", exc_info=True
+                )
 
         if edges:
             owners: set[tuple[str, str]] = {(target_platform, target_uid)}
@@ -4310,7 +4442,9 @@ class NoriflowMemoryPlugin(BasePlugin):
                         if names.get((eplat, endpoint)):
                             edge[f"{side}_name"] = names[(eplat, endpoint)]
             except Exception:
-                logger.warning("memory_search 关系边规范名解析失败（回退快照名）", exc_info=True)
+                logger.warning(
+                    "memory_search 关系边规范名解析失败（回退快照名）", exc_info=True
+                )
 
         sections: list[str] = []
         if facts:
@@ -4323,22 +4457,29 @@ class NoriflowMemoryPlugin(BasePlugin):
                 try:
                     bot_uid = bot_uid_forms(bot_uid)
                 except Exception:
-                    logger.warning("关系边 bot 标识解析失败（回退主 uid）", exc_info=True)
+                    logger.warning(
+                        "关系边 bot 标识解析失败（回退主 uid）", exc_info=True
+                    )
             for edge in edges[:top_k]:
                 try:
                     relation_lines.append(
-                        "- " + str(relation_statement_line(
-                            edge,
-                            bot_uid=bot_uid,
-                            session_platform=session_platform or plat,
-                            bot_nickname=self._bot_nickname,
-                            time_qualifier=self._format_edge_time(
-                                kernel, edge.get("last_seen")
-                            ),
-                        ))[:400]
+                        "- "
+                        + str(
+                            relation_statement_line(
+                                edge,
+                                bot_uid=bot_uid,
+                                session_platform=session_platform or plat,
+                                bot_nickname=self._bot_nickname,
+                                time_qualifier=self._format_edge_time(
+                                    kernel, edge.get("last_seen")
+                                ),
+                            )
+                        )[:400]
                     )
                 except Exception:
-                    logger.warning("memory_search 关系边渲染失败（跳过该边）", exc_info=True)
+                    logger.warning(
+                        "memory_search 关系边渲染失败（跳过该边）", exc_info=True
+                    )
             if relation_lines:
                 sections.append("【关系】\n" + "\n".join(relation_lines))
         if relation_scope_missing:
@@ -4382,9 +4523,18 @@ class NoriflowMemoryPlugin(BasePlugin):
                     "maximum": _MAX_ROW_ID,
                     "description": "仅更正时填已核对的本人当前事实[簇N]中的 N，新旧说法一次替换。",
                 },
-                "session_id": {"type": "string", "description": "仅解锁时可指定会话，通常省略。"},
-                "user_id": {"type": "string", "description": "仅解锁时可指定账号，通常省略。"},
-                "platform": {"type": "string", "description": "仅解锁时与账号配套的适配器名。"},
+                "session_id": {
+                    "type": "string",
+                    "description": "仅解锁时可指定会话，通常省略。",
+                },
+                "user_id": {
+                    "type": "string",
+                    "description": "仅解锁时可指定账号，通常省略。",
+                },
+                "platform": {
+                    "type": "string",
+                    "description": "仅解锁时与账号配套的适配器名。",
+                },
             },
             "required": ["text", "category"],
         },
@@ -4410,8 +4560,12 @@ class NoriflowMemoryPlugin(BasePlugin):
         if kernel is None or db is None or not self._ready:
             return "记忆功能未启用"
         error = _tool_text_error(
-            text=text, category=category, confidence=confidence,
-            session_id=session_id, user_id=user_id, platform=platform,
+            text=text,
+            category=category,
+            confidence=confidence,
+            session_id=session_id,
+            user_id=user_id,
+            platform=platform,
         )
         if error:
             return error
@@ -4456,7 +4610,9 @@ class NoriflowMemoryPlugin(BasePlugin):
         if replaces_cluster_id is not None:
             replaces = _positive_tool_id(replaces_cluster_id)
             if replaces is None:
-                return f"错误：replaces_cluster_id 必须是正整数，且不超过 {_MAX_ROW_ID}。"
+                return (
+                    f"错误：replaces_cluster_id 必须是正整数，且不超过 {_MAX_ROW_ID}。"
+                )
             try:
                 old = await db.fetch_cluster_replace_target(replaces)
             except Exception:
@@ -4476,12 +4632,19 @@ class NoriflowMemoryPlugin(BasePlugin):
         if (sid, plat) == (event_sid, event_plat):
             if getattr(getattr(event, "session", None), "session_type", "") == "gm":
                 group_id = sid
-            messages = getattr(event, "messages", None) or [getattr(event, "message", None)]
+            messages = getattr(event, "messages", None) or [
+                getattr(event, "message", None)
+            ]
             for message in messages:
                 sender = getattr(message, "sender", None)
-                if getattr(message, "is_notice", False) or str(getattr(sender, "user_id", "")) != uid:
+                if (
+                    getattr(message, "is_notice", False)
+                    or str(getattr(sender, "user_id", "")) != uid
+                ):
                     continue
-                display_name = sanitize_envelope_field(str(getattr(sender, "nickname", "") or ""))
+                display_name = sanitize_envelope_field(
+                    str(getattr(sender, "nickname", "") or "")
+                )
                 break
         try:
             summary = await kernel.write_fact(
@@ -4500,10 +4663,16 @@ class NoriflowMemoryPlugin(BasePlugin):
             return "写入失败：记忆库暂时不可用，请稍后再试"
         owner = self._owner_label(plat, uid, display_name)
         if summary.get("action") == "skipped":
-            what = "更正今天已经执行过" if replaces is not None else "事实今天已经记录过"
+            what = (
+                "更正今天已经执行过" if replaces is not None else "事实今天已经记录过"
+            )
             return f"这条{what}了，本次未变更（归属：{owner}）。"
         cluster_id = summary.get("cluster_id")
-        note = "" if summary.get("embedded", True) else "暂时还查不到这条记忆，请稍后再查。"
+        note = (
+            ""
+            if summary.get("embedded", True)
+            else "暂时还查不到这条记忆，请稍后再查。"
+        )
         if summary.get("action") == "replace":
             return f"已更正（归属：{owner}，[簇{cluster_id}] 替换了[簇{replaces}]）。{note}"
         return f"已记住（归属：{owner}，[簇{cluster_id}]）。{note}"
@@ -4577,7 +4746,10 @@ class NoriflowMemoryPlugin(BasePlugin):
             "type": "object",
             "additionalProperties": False,
             "properties": {
-                "name": {"type": "string", "description": "本会话出现过的成员称呼或旧昵称。"},
+                "name": {
+                    "type": "string",
+                    "description": "本会话出现过的成员称呼或旧昵称。",
+                },
             },
             "required": ["name"],
         },
@@ -4600,9 +4772,9 @@ class NoriflowMemoryPlugin(BasePlugin):
         sid, _uid, _plat = self._event_scope(event)
         if not sid:
             return "错误：缺少会话定位，无法解析名字。"
-        entity_sid = str(
-            getattr(getattr(event, "session", None), "sid", "") or ""
-        ) or sid
+        entity_sid = (
+            str(getattr(getattr(event, "session", None), "sid", "") or "") or sid
+        )
         resolved, hint = await self._resolve_tool_name(entity_sid, name)
         if resolved is None:
             return hint
@@ -4712,8 +4884,12 @@ class NoriflowMemoryPlugin(BasePlugin):
                     )
                 return "\n".join(lines)
             rows = await db.search_fact_clusters(
-                query_vec=query_vec, limit=top_k, platform=plat, user_ids=[uid],
-                only_inactive=True, include_active_uncertain=True,
+                query_vec=query_vec,
+                limit=top_k,
+                platform=plat,
+                user_ids=[uid],
+                only_inactive=True,
+                include_active_uncertain=True,
             )
             if not rows:
                 return "没有找到相关的旧说法或待确认的信息。"
@@ -4819,7 +4995,9 @@ class NoriflowMemoryPlugin(BasePlugin):
             if result.get("changed"):
                 logger.info(
                     "[记忆工具] 簇状态调整: id=%s action=%s reason=%s",
-                    row_id, action, reason,
+                    row_id,
+                    action,
+                    reason,
                 )
                 return {
                     "drop": "已撤回这条说法，原记录仍保留。",
@@ -4857,7 +5035,9 @@ class NoriflowMemoryPlugin(BasePlugin):
     # from_html alias page is needed.
     @register.page(
         "/dashboard",
-        menu=PageMenu(label={"zh": "长期记忆", "en": "Long-term Memory"}, icon="Coin", order=85),
+        menu=PageMenu(
+            label={"zh": "长期记忆", "en": "Long-term Memory"}, icon="Coin", order=85
+        ),
     )
     def memory_page(self):
         return PluginPage.from_folder("./web")
@@ -4888,10 +5068,15 @@ class NoriflowMemoryPlugin(BasePlugin):
         q: str = "",
     ):
         return await webui_store.fetch_facts(
-            self._pool_or_503(), page, size,
-            user_id=user_id or "", session_id=session_id or "",
-            category=category or "", confidence=confidence or "",
-            extracted=extracted or "", q=q or "",
+            self._pool_or_503(),
+            page,
+            size,
+            user_id=user_id or "",
+            session_id=session_id or "",
+            category=category or "",
+            confidence=confidence or "",
+            extracted=extracted or "",
+            q=q or "",
         )
 
     @register.api(method="DELETE", path="/memory/facts/{fact_id}")
@@ -4912,9 +5097,14 @@ class NoriflowMemoryPlugin(BasePlugin):
         q: str = "",
     ):
         return await webui_store.fetch_clusters(
-            self._pool_or_503(), page, size,
-            user_id=user_id or "", category=category or "",
-            status=status or "", session_id=session_id or "", q=q or "",
+            self._pool_or_503(),
+            page,
+            size,
+            user_id=user_id or "",
+            category=category or "",
+            status=status or "",
+            session_id=session_id or "",
+            q=q or "",
         )
 
     @register.api(method="PUT", path="/memory/clusters/{cluster_id}")
@@ -4969,8 +5159,12 @@ class NoriflowMemoryPlugin(BasePlugin):
         """
         key = (str(platform).strip(), str(user_id).strip())
         if not all(key):
-            raise HTTPException(status_code=422, detail="platform 与 user_id 均不能为空")
-        self._retain_erasure_generation[key] = self._retain_erasure_generation.get(key, 0) + 1
+            raise HTTPException(
+                status_code=422, detail="platform 与 user_id 均不能为空"
+            )
+        self._retain_erasure_generation[key] = (
+            self._retain_erasure_generation.get(key, 0) + 1
+        )
         self._retain_erasing_users.add(key)
         cancelled = []
         reseat: dict[str, list[_RetainState]] = {}
@@ -5023,7 +5217,8 @@ class NoriflowMemoryPlugin(BasePlugin):
                     current = self._retain_pending.get(sid)
                     merged = (
                         self._merge_retain_states(current, redacted)
-                        if current is not None else redacted
+                        if current is not None
+                        else redacted
                     )
                     merged._retain_failed = True
                     self._retain_pending[sid] = merged
@@ -5038,7 +5233,8 @@ class NoriflowMemoryPlugin(BasePlugin):
                         await self._save_retain_pending(sid)
                     except Exception:
                         logger.warning(
-                            "擦除后重写 retain pending 快照失败: session=%s", sid,
+                            "擦除后重写 retain pending 快照失败: session=%s",
+                            sid,
                             exc_info=True,
                         )
                 async with self._db.pool.acquire() as conn:
@@ -5058,7 +5254,8 @@ class NoriflowMemoryPlugin(BasePlugin):
                         except Exception:
                             continue
                         await conn.execute(
-                            "DELETE FROM memory_retain_pending WHERE session_key=$1", sid
+                            "DELETE FROM memory_retain_pending WHERE session_key=$1",
+                            sid,
                         )
                         self._retain_row_ts.pop(sid, None)
                         self._retain_restored_ts.pop(sid, None)
@@ -5095,11 +5292,15 @@ class NoriflowMemoryPlugin(BasePlugin):
         if not owner:
             return None
         redacted = _RetainState(
-            session_id=state.session_id, platform=state.platform,
-            group_id=state.group_id, user_id=owner,
-            timestamp=state.timestamp, participants=participants,
+            session_id=state.session_id,
+            platform=state.platform,
+            group_id=state.group_id,
+            user_id=owner,
+            timestamp=state.timestamp,
+            participants=participants,
             history_lines=[ln for ln in state.history_lines if not belongs_to_user(ln)],
-            batch_lines=batch, bot_lines=bot,
+            batch_lines=batch,
+            bot_lines=bot,
         )
         redacted._retain_rounds = int(getattr(state, "_retain_rounds", 1))
         redacted._retain_first_ts = self._state_first_ts(state)
@@ -5115,9 +5316,9 @@ class NoriflowMemoryPlugin(BasePlugin):
             (p, uid): self._retain_erasure_generation.get((p, uid), 0)
             for p, uid in participants
         }
-        redacted._retain_user_generations[
-            (redacted.platform, redacted.user_id)
-        ] = redacted._retain_erasure_generation
+        redacted._retain_user_generations[(redacted.platform, redacted.user_id)] = (
+            redacted._retain_erasure_generation
+        )
         return redacted
 
     @staticmethod
@@ -5144,9 +5345,13 @@ class NoriflowMemoryPlugin(BasePlugin):
         q: str = "",
     ):
         return await webui_store.fetch_summaries(
-            self._pool_or_503(), page, size,
-            session_id=session_id or "", user_id=user_id or "",
-            kind=kind or "", q=q or "",
+            self._pool_or_503(),
+            page,
+            size,
+            session_id=session_id or "",
+            user_id=user_id or "",
+            kind=kind or "",
+            q=q or "",
         )
 
     @register.api(method="PUT", path="/memory/summaries/{summary_id}")
@@ -5195,7 +5400,9 @@ class NoriflowMemoryPlugin(BasePlugin):
         started, message = ctl.start(full=full)
         if not started:
             raise HTTPException(status_code=409, detail=message)
-        logger.info("[WebUI] 存量关系回填已启动（mode=%s）", "full" if full else "incremental")
+        logger.info(
+            "[WebUI] 存量关系回填已启动（mode=%s）", "full" if full else "incremental"
+        )
         return {"started": True}
 
     @register.api(method="GET", path="/memory/relations/backfill/status")
@@ -5245,8 +5452,11 @@ class NoriflowMemoryPlugin(BasePlugin):
         agent = self._merge_agent
         if agent is None:
             return {
-                "available": False, "cycle_running": False,
-                "backlog": None, "backlog_capped": False, "last_cycle": None,
+                "available": False,
+                "cycle_running": False,
+                "backlog": None,
+                "backlog_capped": False,
+                "last_cycle": None,
             }
         backlog = None
         try:
@@ -5327,7 +5537,8 @@ class NoriflowMemoryPlugin(BasePlugin):
             self._kira_memory_import_running = False
         logger.info(
             "[WebUI] Kira 记忆数据迁入完成: summary_rows=%s fact_rows=%s aliases=%s",
-            stats.get("summary_rows"), stats.get("fact_rows"),
+            stats.get("summary_rows"),
+            stats.get("fact_rows"),
             stats.get("aliases_upserted"),
         )
         return {"ok": True, "stats": stats}
@@ -5368,13 +5579,16 @@ class NoriflowMemoryPlugin(BasePlugin):
         try:
             sessions = await session_mgr.get_sessions(include_content=True)
             stats = await run_host_db_import(
-                backend, sessions=sessions, bot_nickname=bot_nickname,
+                backend,
+                sessions=sessions,
+                bot_nickname=bot_nickname,
             )
         finally:
             self._kira_memory_import_running = False
         logger.info(
             "[WebUI] 宿主数据库记忆迁入完成: sessions=%s summary_rows=%s",
-            stats.get("sessions"), stats.get("summary_rows"),
+            stats.get("sessions"),
+            stats.get("summary_rows"),
         )
         return {"ok": True, "stats": stats}
 
@@ -5445,7 +5659,9 @@ class NoriflowMemoryPlugin(BasePlugin):
         host_values = dict(pm.get_plugin_config(pid) or {})
         revision = config_web.revision(host_values)
         if "revision" in body and body["revision"] != revision:
-            raise HTTPException(status_code=409, detail="配置已变化，请刷新设置页后重新保存。")
+            raise HTTPException(
+                status_code=409, detail="配置已变化，请刷新设置页后重新保存。"
+            )
         try:
             result = config_web.prepare_save(values, host_values)
         except config_web.SaveBlocked as exc:
@@ -5455,8 +5671,14 @@ class NoriflowMemoryPlugin(BasePlugin):
 
         changed = result["changed"]
         # Legacy clients may still update unrelated settings without a revision.
-        if "revision" not in body and {"storage_backend", "sqlite_path", "dsn"}.intersection(changed):
-            raise HTTPException(status_code=409, detail="修改存储配置前请先刷新设置页。")
+        if "revision" not in body and {
+            "storage_backend",
+            "sqlite_path",
+            "dsn",
+        }.intersection(changed):
+            raise HTTPException(
+                status_code=409, detail="修改存储配置前请先刷新设置页。"
+            )
         if not changed:
             return {
                 "saved": False,
@@ -5505,9 +5727,7 @@ class NoriflowMemoryPlugin(BasePlugin):
             # v3: plugin_registry was removed; PLUGIN_CONFIG_DIR moved to core.plugin.manager
             from core.plugin.manager import PLUGIN_CONFIG_DIR
 
-            config_web.persist_host_config(
-                PLUGIN_CONFIG_DIR, pid, changed, host_values
-            )
+            config_web.persist_host_config(PLUGIN_CONFIG_DIR, pid, changed, host_values)
         except Exception as exc:
             persistence_error = str(exc)
             logger.warning(
@@ -5517,7 +5737,9 @@ class NoriflowMemoryPlugin(BasePlugin):
 
         logger.info(
             "[WebUI] 插件配置已保存(维护页设置栏): changes=%s keys=%s restart=%s",
-            len(changed), sorted(changed), result["restart_required"] or "无",
+            len(changed),
+            sorted(changed),
+            result["restart_required"] or "无",
         )
         resp = {
             "saved": True,

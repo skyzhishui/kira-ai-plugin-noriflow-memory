@@ -21,10 +21,15 @@ from pydantic import BaseModel, Field, model_validator
 # go through this table -- pydantic errors carry loc and can be
 # pinpointed per field.
 CROSS_FIELD_VALIDATED_KEYS: tuple = (
-    "pool_min", "pool_max",
-    "score_cap", "promote_threshold", "demote_threshold",
-    "recent_promote_threshold", "naming_promote_threshold",
-    "score_start_high", "score_start_medium",
+    "pool_min",
+    "pool_max",
+    "score_cap",
+    "promote_threshold",
+    "demote_threshold",
+    "recent_promote_threshold",
+    "naming_promote_threshold",
+    "score_start_high",
+    "score_start_medium",
 )
 
 
@@ -47,7 +52,7 @@ class LocalMemoryConfig(BaseModel):
 
     storage_backend: str = Field(
         default="auto",
-        description='存储后端：postgres | sqlite | auto（auto=配置了 dsn 用 postgres，'
+        description="存储后端：postgres | sqlite | auto（auto=配置了 dsn 用 postgres，"
         "否则 sqlite）。启动期只读，运行中不可切换（切后端=换库，须走迁移工具）",
     )
     sqlite_path: str = Field(
@@ -55,7 +60,10 @@ class LocalMemoryConfig(BaseModel):
         description="SQLite 库文件路径（storage_backend=sqlite 时生效；"
         "空 = 插件数据目录/memory.sqlite3）",
     )
-    dsn: str = Field(default="", description="PostgreSQL 连接串（空表示未配置；storage_backend=auto 时留空即选 sqlite 后端）")
+    dsn: str = Field(
+        default="",
+        description="PostgreSQL 连接串（空表示未配置；storage_backend=auto 时留空即选 sqlite 后端）",
+    )
     pool_min: int = Field(default=2, ge=1, description="连接池最小连接数")
     pool_max: int = Field(default=8, ge=1, description="连接池最大连接数")
     db_command_timeout: int = Field(
@@ -98,8 +106,12 @@ class LocalMemoryConfig(BaseModel):
     )
 
     # ---- M4: merge agent ----
-    merge_interval_hours: float = Field(default=6.0, gt=0, description="合并 agent 执行周期（小时）")
-    merge_batch_size: int = Field(default=200, ge=1, description="归一化遍单批拉取的 raw 事实数")
+    merge_interval_hours: float = Field(
+        default=6.0, gt=0, description="合并 agent 执行周期（小时）"
+    )
+    merge_batch_size: int = Field(
+        default=200, ge=1, description="归一化遍单批拉取的 raw 事实数"
+    )
     candidate_top_k: int = Field(default=20, ge=1, description="候选簇向量检索 top-K")
     llm_budget_per_cycle: int = Field(
         default=200, ge=0, description="每周期 LLM 裁定调用预算（超出顺延下周期）"
@@ -107,12 +119,14 @@ class LocalMemoryConfig(BaseModel):
 
     # ---- M4/M5: scoring state machine ----
     score_start_high: int = Field(
-        default=3, ge=0,
+        default=3,
+        ge=0,
         description="high 置信事实起步分（非负：负数会让迟滞带校验的"
         "单条证据加分失真，配出 promote/demote 倒挂的非法组合）",
     )
     score_start_medium: int = Field(
-        default=2, ge=0,
+        default=2,
+        ge=0,
         description="medium 置信事实起步分（非负，理由同 score_start_high）",
     )
     score_cap: float = Field(
@@ -135,8 +149,12 @@ class LocalMemoryConfig(BaseModel):
         "与 promote_threshold 的差值不得小于单条证据最大加分"
         "（max(score_start_high, score_start_medium)），否则降档簇一条证据即可回档",
     )
-    decay_factor: float = Field(default=0.9, gt=0, le=1, description="每衰减周期分数系数")
-    decay_interval_days: int = Field(default=14, ge=1, description="衰减周期（天），兼缺席冻结窗口粒度")
+    decay_factor: float = Field(
+        default=0.9, gt=0, le=1, description="每衰减周期分数系数"
+    )
+    decay_interval_days: int = Field(
+        default=14, ge=1, description="衰减周期（天），兼缺席冻结窗口粒度"
+    )
     recent_expire_days: int = Field(default=30, ge=1, description="recent 维度过期天数")
     recent_promote_threshold: float = Field(
         default=3.0,
@@ -275,15 +293,21 @@ class LocalMemoryConfig(BaseModel):
         "细粒度禁用走 enabled_tools",
     )
     max_persona_profiles: int = Field(
-        default=3, ge=1, description="群聊单轮注入画像人数上限",
+        default=3,
+        ge=1,
+        description="群聊单轮注入画像人数上限",
     )
     topic_blacklist: list[str] = Field(
         default_factory=list,
         description="话题黑名单：包含这些关键词的记忆在召回候选层（SQL）结构性排除，"
         "不占 top_k 名额；注入层保留二次防线兜漏网",
     )
-    rerank_enabled: bool = Field(default=True, description="是否启用重排序（需 model_config [rerank]）")
-    rerank_candidates: int = Field(default=50, ge=1, description="进入重排序的向量候选数")
+    rerank_enabled: bool = Field(
+        default=True, description="是否启用重排序（需 model_config [rerank]）"
+    )
+    rerank_candidates: int = Field(
+        default=50, ge=1, description="进入重排序的向量候选数"
+    )
     rerank_sigmoid_enabled: bool = Field(
         default=False,
         description="rerank 分数 sigmoid 归一化开关：默认关闭，分数原样透传"
@@ -501,7 +525,9 @@ class LocalMemoryConfig(BaseModel):
         default=3, ge=1, description="滚动补回取的最近批次数"
     )
     recent_rollout_max_chars: int = Field(
-        default=1500, ge=100, description="滚动补回块字符预算（超限按批丢弃旧批，单批超限截断）"
+        default=1500,
+        ge=100,
+        description="滚动补回块字符预算（超限按批丢弃旧批，单批超限截断）",
     )
     cross_session_summary_enabled: bool = Field(
         default=False,
@@ -512,7 +538,9 @@ class LocalMemoryConfig(BaseModel):
         default=2, ge=1, description="跨会话摘要候选条数"
     )
     cross_session_summary_max_chars: int = Field(
-        default=1500, ge=100, description="跨会话摘要整块字符预算（含前言；超限丢弃旧条，首条超限截断）"
+        default=1500,
+        ge=100,
+        description="跨会话摘要整块字符预算（含前言；超限丢弃旧条，首条超限截断）",
     )
     cross_session_summary_max_age_days: int = Field(
         default=30, ge=0, description="跨会话摘要最大陈旧天数（0=不限）"
@@ -524,7 +552,9 @@ class LocalMemoryConfig(BaseModel):
         ge=1,
         description="DB 熔断阈值（连续失败次数；≥1 防 0 值首次失败即熔断）",
     )
-    recovery_seconds: float = Field(default=60.0, gt=0, description="DB 熔断恢复时间（秒）")
+    recovery_seconds: float = Field(
+        default=60.0, gt=0, description="DB 熔断恢复时间（秒）"
+    )
 
     @model_validator(mode="after")
     def _pool_bounds_consistent(self) -> "LocalMemoryConfig":
@@ -578,8 +608,10 @@ class LocalMemoryConfig(BaseModel):
                 f" ({max_inc} = max(score_start_high, score_start_medium))，"
                 "否则降档簇一条证据即可回档，画像会在降级与晋档之间反复翻转",
                 (
-                    "promote_threshold", "demote_threshold",
-                    "score_start_high", "score_start_medium",
+                    "promote_threshold",
+                    "demote_threshold",
+                    "score_start_high",
+                    "score_start_medium",
                 ),
             )
         return self

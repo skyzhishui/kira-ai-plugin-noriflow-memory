@@ -87,8 +87,18 @@ _CONTENT_TS_RE = re.compile(
     r"\[([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?\s+[A-Z][a-z]{2}\]"
 )
 _MONTHS = {
-    "Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
-    "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12,
+    "Jan": 1,
+    "Feb": 2,
+    "Mar": 3,
+    "Apr": 4,
+    "May": 5,
+    "Jun": 6,
+    "Jul": 7,
+    "Aug": 8,
+    "Sep": 9,
+    "Oct": 10,
+    "Nov": 11,
+    "Dec": 12,
 }
 
 # Host system-notice signature (the Notice variant of KiraAI's built-in
@@ -110,8 +120,11 @@ _SYSTEM_NOTICE_RE = re.compile(r"Notice\s*\[[^\]]*user_id:\s*system[\w-]*")
 _IMPORT_CATEGORY = "stable"
 
 _TOML_ENTITY_DIRS = ("entities",)
-_TOML_GLOBAL_DIRS = (("global/facts", ""), ("global/self/facts", "self"),
-                     ("global/self/reflections", "self"))
+_TOML_GLOBAL_DIRS = (
+    ("global/facts", ""),
+    ("global/self/facts", "self"),
+    ("global/self/reflections", "self"),
+)
 
 
 def parse_kira_memory_session(session: str) -> dict | None:
@@ -128,10 +141,8 @@ def parse_kira_memory_session(session: str) -> dict | None:
         return None
     platform, sid = m.group("platform"), m.group("sid")
     if m.group("stype") == "dm":
-        return {"platform": platform, "session_id": sid,
-                "group_id": "", "user_id": sid}
-    return {"platform": platform, "session_id": sid,
-            "group_id": sid, "user_id": ""}
+        return {"platform": platform, "session_id": sid, "group_id": "", "user_id": sid}
+    return {"platform": platform, "session_id": sid, "group_id": sid, "user_id": ""}
 
 
 def parse_content_timestamp(content: str) -> datetime | None:
@@ -151,8 +162,12 @@ def parse_content_timestamp(content: str) -> datetime | None:
         return None
     try:
         return datetime(
-            int(m.group(3)), month, int(m.group(2)),
-            int(m.group(4)), int(m.group(5)), int(m.group(6) or 0),
+            int(m.group(3)),
+            month,
+            int(m.group(2)),
+            int(m.group(4)),
+            int(m.group(5)),
+            int(m.group(6) or 0),
         )
     except ValueError:
         return None
@@ -198,16 +213,26 @@ def compose_chunk_content(chunk: list, bot_nickname: str = "") -> str:
         role = str(msg.get("role") or "")
         ts = parse_content_timestamp(content)
         if role == "assistant":
-            lines.append(format_history_message(
-                bot_nickname or "Bot", content, timestamp=ts, is_self_message=True,
-            ))
+            lines.append(
+                format_history_message(
+                    bot_nickname or "Bot",
+                    content,
+                    timestamp=ts,
+                    is_self_message=True,
+                )
+            )
         elif role == "user":
             sender_id = str(msg.get("sender_id") or "").strip()
             sender_name = str(msg.get("sender_name") or "").strip()
             if sender_id:
-                lines.append(format_history_message(
-                    sender_name or sender_id, content, timestamp=ts, user_id=sender_id,
-                ))
+                lines.append(
+                    format_history_message(
+                        sender_name or sender_id,
+                        content,
+                        timestamp=ts,
+                        user_id=sender_id,
+                    )
+                )
             else:
                 lines.append(format_history_message("", content, timestamp=ts))
         # Other roles (system etc.) never enter memory
@@ -218,10 +243,13 @@ def chunk_occurred_at(chunk: list, fallback: datetime) -> datetime:
     """Chunk occurrence time: the latest parseable embedded timestamp in
     the bodies, falling back to fallback."""
     stamps = [
-        ts for ts in (
+        ts
+        for ts in (
             parse_content_timestamp(str(m.get("content") or ""))
-            for m in chunk if isinstance(m, dict)
-        ) if ts is not None
+            for m in chunk
+            if isinstance(m, dict)
+        )
+        if ts is not None
     ]
     return max(stamps) if stamps else fallback
 
@@ -296,19 +324,21 @@ def build_chat_summary_rows(
                 key = f"{platform}:{sid}"
                 if key not in participants:
                     participants.append(key)
-        rows.append({
-            "document_id": summary_document_id(session_id, content_text),
-            "kind": "chat_summary",
-            "platform": platform,
-            "session_id": session_id,
-            "group_id": parsed["group_id"],
-            "user_id": user_id,
-            "participants": participants,
-            "content": content_text,
-            "occurred_at": occurred_at,
-            "embedding": None,
-            "summarized": False,
-        })
+        rows.append(
+            {
+                "document_id": summary_document_id(session_id, content_text),
+                "kind": "chat_summary",
+                "platform": platform,
+                "session_id": session_id,
+                "group_id": parsed["group_id"],
+                "user_id": user_id,
+                "participants": participants,
+                "content": content_text,
+                "occurred_at": occurred_at,
+                "embedding": None,
+                "summarized": False,
+            }
+        )
     return rows
 
 
@@ -319,8 +349,12 @@ def scan_source(source_path: str | Path) -> dict:
     out: dict[str, Any] = {
         "source_path": str(source),
         "exists": source.is_dir(),
-        "sessions": 0, "chunks": 0, "messages": 0,
-        "toml_files": 0, "profiles": 0, "archive_files": 0,
+        "sessions": 0,
+        "chunks": 0,
+        "messages": 0,
+        "toml_files": 0,
+        "profiles": 0,
+        "archive_files": 0,
         "parse_errors": 0,
     }
     if not out["exists"]:
@@ -354,9 +388,7 @@ def scan_source(source_path: str | Path) -> dict:
 
     archive = source / "archive"
     if archive.is_dir():
-        out["archive_files"] = sum(
-            1 for p in archive.rglob("*") if p.is_file()
-        )
+        out["archive_files"] = sum(1 for p in archive.rglob("*") if p.is_file())
     return out
 
 
@@ -458,8 +490,14 @@ def _toml_occurred_at(data: dict, path: Path) -> datetime:
 
 
 def _toml_fact_row(
-    data: dict, path: Path, *, platform: str, user_id: str,
-    display_name: str, session_id: str, group_id: str,
+    data: dict,
+    path: Path,
+    *,
+    platform: str,
+    user_id: str,
+    display_name: str,
+    session_id: str,
+    group_id: str,
 ) -> dict | None:
     """TOML memory -> insert_persona_fact_raw argument set (same
     idempotency-key formula as kernel)."""
@@ -521,7 +559,10 @@ async def run_kira_memory_import(
     source = Path(source_path)
     if not source.is_dir():
         raise FileNotFoundError(f"KiraAI 数据目录不存在: {source}")
-    if not (source / "chat_memory.json").is_file() and not (source / "entities").is_dir():
+    if (
+        not (source / "chat_memory.json").is_file()
+        and not (source / "entities").is_dir()
+    ):
         raise ValueError(
             f"{source} 下没有 chat_memory.json 或 entities/，不像 KiraAI 记忆数据根"
         )
@@ -532,13 +573,20 @@ async def run_kira_memory_import(
 
     stats: dict[str, Any] = {
         "source_path": str(source),
-        "sessions": 0, "chunks_total": 0,
-        "system_notice_msgs_skipped": 0, "chunks_bot_only_skipped": 0,
-        "summary_rows": 0, "summary_skipped": 0,
-        "facts_total": 0, "fact_rows": 0, "facts_skipped": 0,
-        "aliases_upserted": 0, "profiles_read": 0,
+        "sessions": 0,
+        "chunks_total": 0,
+        "system_notice_msgs_skipped": 0,
+        "chunks_bot_only_skipped": 0,
+        "summary_rows": 0,
+        "summary_skipped": 0,
+        "facts_total": 0,
+        "fact_rows": 0,
+        "facts_skipped": 0,
+        "aliases_upserted": 0,
+        "profiles_read": 0,
         "global_facts_skipped_no_bot": 0,
-        "parse_errors": 0, "errors": [],
+        "parse_errors": 0,
+        "errors": [],
     }
 
     counts_before = await _table_counts(db)
@@ -555,9 +603,7 @@ async def run_kira_memory_import(
             stats["parse_errors"] += 1
             stats["errors"].append(f"chat_memory.json 解析失败: {exc}")
             chat_data = {}
-        file_mtime = _to_local_naive(
-            datetime.fromtimestamp(chat_path.stat().st_mtime)
-        )
+        file_mtime = _to_local_naive(datetime.fromtimestamp(chat_path.stat().st_mtime))
         if isinstance(chat_data, dict):
             for sess, body in chat_data.items():
                 parsed = parse_kira_memory_session(sess)
@@ -569,10 +615,15 @@ async def run_kira_memory_import(
                 if any(_is_importable_chunk(chunk) for chunk in mem):
                     stats["sessions"] += 1
                 session_platforms.append(parsed["platform"])
-                chat_rows.extend(build_chat_summary_rows(
-                    sess, mem, file_mtime,
-                    stats=stats, bot_nickname=bot_nickname,
-                ))
+                chat_rows.extend(
+                    build_chat_summary_rows(
+                        sess,
+                        mem,
+                        file_mtime,
+                        stats=stats,
+                        bot_nickname=bot_nickname,
+                    )
+                )
 
     # ---- 2. TOML memories -> fact table (extracted_flag=0, pending
     # normalization) ----
@@ -610,9 +661,13 @@ async def run_kira_memory_import(
         session_id = parsed_src["session_id"] if parsed_src else ""
         group_id = parsed_src["group_id"] if parsed_src else ""
         row = _toml_fact_row(
-            data, path, platform=platform, user_id=uid,
+            data,
+            path,
+            platform=platform,
+            user_id=uid,
             display_name=display_names.get((platform, uid), ""),
-            session_id=session_id, group_id=group_id,
+            session_id=session_id,
+            group_id=group_id,
         )
         if row is not None:
             fact_rows.append(row)
@@ -633,9 +688,16 @@ async def run_kira_memory_import(
         if not platform or not uid:
             continue
         try:
-            last_seen = _to_local_naive(datetime.fromtimestamp(
-                float(profile.get("last_interaction") or 0), tz=timezone.utc,
-            )) if profile.get("last_interaction") else datetime.now().replace(tzinfo=None)
+            last_seen = (
+                _to_local_naive(
+                    datetime.fromtimestamp(
+                        float(profile.get("last_interaction") or 0),
+                        tz=timezone.utc,
+                    )
+                )
+                if profile.get("last_interaction")
+                else datetime.now().replace(tzinfo=None)
+            )
         except (TypeError, ValueError):
             last_seen = datetime.now().replace(tzinfo=None)
         names: list[str] = []
@@ -647,10 +709,16 @@ async def run_kira_memory_import(
             value = str(value or "").strip()
             if value and value not in names:
                 names.append(value)
-        alias_rows.extend({
-            "platform": platform, "user_id": uid, "name": name,
-            "last_seen": last_seen, "source": "kira_memory_import",
-        } for name in names)
+        alias_rows.extend(
+            {
+                "platform": platform,
+                "user_id": uid,
+                "name": name,
+                "last_seen": last_seen,
+                "source": "kira_memory_import",
+            }
+            for name in names
+        )
     stats["aliases_upserted"] = len(alias_rows)
 
     # ---- 4. writes (idempotent-key conflicts silently skipped by the DB) ----
@@ -662,9 +730,7 @@ async def run_kira_memory_import(
         await db.alias_upsert(alias_rows)
 
     counts_after = await _table_counts(db)
-    stats["summary_rows"] = max(
-        0, counts_after["summary"] - counts_before["summary"]
-    )
+    stats["summary_rows"] = max(0, counts_after["summary"] - counts_before["summary"])
     stats["summary_skipped"] = max(0, len(chat_rows) - stats["summary_rows"])
     stats["fact_rows"] = max(0, counts_after["facts"] - counts_before["facts"])
     stats["facts_skipped"] = max(0, len(fact_rows) - stats["fact_rows"])
@@ -676,7 +742,9 @@ async def run_kira_memory_import(
         **{k: v for k, v in stats.items() if k != "errors"},
     }
     try:
-        await db.set_kv(KIRA_MEMORY_IMPORT_KV_KEY, json.dumps(marker, ensure_ascii=False))
+        await db.set_kv(
+            KIRA_MEMORY_IMPORT_KV_KEY, json.dumps(marker, ensure_ascii=False)
+        )
     except Exception as exc:
         stats["errors"].append(f"kv 标记写入失败: {exc}")
 
@@ -705,7 +773,8 @@ def _host_session_key(session) -> str:
 def _host_session_content(session) -> list:
     """Context chunks of a host session snapshot (same shape as the legacy memory field)."""
     content = (
-        session.get("content") if isinstance(session, dict)
+        session.get("content")
+        if isinstance(session, dict)
         else getattr(session, "content", None)
     )
     return content if isinstance(content, list) else []
@@ -716,7 +785,9 @@ def _host_session_fallback_time(session) -> datetime:
     if isinstance(session, dict):
         raw = session.get("updated_at") or session.get("timestamp")
     else:
-        raw = getattr(session, "updated_at", None) or getattr(session, "timestamp", None)
+        raw = getattr(session, "updated_at", None) or getattr(
+            session, "timestamp", None
+        )
     if raw:
         if isinstance(raw, datetime):
             return _to_local_naive(raw)
@@ -766,12 +837,19 @@ async def run_host_db_import(
     """
     stats: dict[str, Any] = {
         "source": "host_db",
-        "sessions": 0, "chunks_total": 0,
-        "system_notice_msgs_skipped": 0, "chunks_bot_only_skipped": 0,
-        "summary_rows": 0, "summary_skipped": 0,
-        "facts_total": 0, "fact_rows": 0, "facts_skipped": 0,
-        "aliases_upserted": 0, "profiles_read": 0,
-        "parse_errors": 0, "errors": [],
+        "sessions": 0,
+        "chunks_total": 0,
+        "system_notice_msgs_skipped": 0,
+        "chunks_bot_only_skipped": 0,
+        "summary_rows": 0,
+        "summary_skipped": 0,
+        "facts_total": 0,
+        "fact_rows": 0,
+        "facts_skipped": 0,
+        "aliases_upserted": 0,
+        "profiles_read": 0,
+        "parse_errors": 0,
+        "errors": [],
     }
     counts_before = await _table_counts(db)
     rows: list[dict] = []
@@ -782,10 +860,15 @@ async def run_host_db_import(
             continue
         if any(_is_importable_chunk(chunk) for chunk in content):
             stats["sessions"] += 1
-        rows.extend(build_chat_summary_rows(
-            session_key, content, _host_session_fallback_time(session),
-            stats=stats, bot_nickname=bot_nickname,
-        ))
+        rows.extend(
+            build_chat_summary_rows(
+                session_key,
+                content,
+                _host_session_fallback_time(session),
+                stats=stats,
+                bot_nickname=bot_nickname,
+            )
+        )
     for row in rows:
         await db.insert_chat_summary(**row)
     counts_after = await _table_counts(db)
@@ -797,7 +880,9 @@ async def run_host_db_import(
         **{k: v for k, v in stats.items() if k != "errors"},
     }
     try:
-        await db.set_kv(KIRA_HOST_MEMORY_IMPORT_KV_KEY, json.dumps(marker, ensure_ascii=False))
+        await db.set_kv(
+            KIRA_HOST_MEMORY_IMPORT_KV_KEY, json.dumps(marker, ensure_ascii=False)
+        )
     except Exception as exc:
         stats["errors"].append(f"kv 标记写入失败: {exc}")
     return stats
@@ -921,9 +1006,10 @@ def _profile_display_names(source: Path, stats: dict) -> dict[tuple[str, str], s
             continue
         owner = unquote(m.group("quoted"))
         platform, _, uid = owner.partition(":")
-        name = str(profile.get("name") or "").strip() or str(
-            profile.get("nickname") or ""
-        ).strip()
+        name = (
+            str(profile.get("name") or "").strip()
+            or str(profile.get("nickname") or "").strip()
+        )
         if platform and uid and name:
             out[(platform, uid)] = name
     return out

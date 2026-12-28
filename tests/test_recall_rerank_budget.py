@@ -335,7 +335,9 @@ async def test_rerank_sigmoid_mode_is_snapshotted_before_request() -> None:
         release = asyncio.Event()
 
         class GatedRerank(_ListRerank):
-            async def rerank(self, query, documents, top_k=10, *, started=started, release=release):
+            async def rerank(
+                self, query, documents, top_k=10, *, started=started, release=release
+            ):
                 started.set()
                 await release.wait()
                 return await super().rerank(query, documents, top_k)
@@ -361,8 +363,10 @@ async def test_rerank_sigmoid_mode_is_snapshotted_before_request() -> None:
 async def test_rerank_real_zero_wins_tie_with_missing_score() -> None:
     db = _RecallDB([_row("missing", 0.9), _row("first", 0.8), _row("second", 0.7)])
     kernel = _kernel(
-        db, rerank=_ListRerank([(2, -1000.0), (1, -1000.0)]),
-        rerank_sigmoid_enabled=True, recall_relevance_threshold=0.0,
+        db,
+        rerank=_ListRerank([(2, -1000.0), (1, -1000.0)]),
+        rerank_sigmoid_enabled=True,
+        recall_relevance_threshold=0.0,
     )
     items = await kernel.search(query="Q", top_k=1, session_id="s1")
     assert [(item.content, item.score) for item in items] == [("内容-first", 0.0)]
@@ -389,7 +393,7 @@ async def test_invoke_rerank_rejects_non_finite_scores() -> None:
 
 
 async def test_invoke_rerank_rejects_bad_index() -> None:
-    await _invoke_raises([(5, 1.0)])   # out of range (2 documents)
+    await _invoke_raises([(5, 1.0)])  # out of range (2 documents)
     await _invoke_raises([(-1, 1.0)])  # negative
     await _invoke_raises([(0, 1.0), (0, 2.0)])  # duplicate
     await _invoke_raises([(0.5, 1.0)])  # non-integer
@@ -432,9 +436,7 @@ async def test_modes_sigmoid_and_sentinel_on() -> None:
 async def test_empty_result_fails_open_both_modes() -> None:
     for sigmoid_on in (False, True):
         db = _RecallDB([_row("A", 0.8), _row("B", 0.95)])
-        kernel = _kernel(
-            db, rerank=_ListRerank([]), rerank_sigmoid_enabled=sigmoid_on
-        )
+        kernel = _kernel(db, rerank=_ListRerank([]), rerank_sigmoid_enabled=sigmoid_on)
         items = await kernel.search(query="Q", top_k=5, session_id="s1")
         assert [i.content for i in items] == ["内容-B", "内容-A"]
         assert items[0].score == 0.95  # cosine, not sentinel/sigmoid
@@ -487,10 +489,12 @@ async def test_threshold_applies_to_passthrough_score() -> None:
 async def test_rerank_success_overrides_rrf_threshold() -> None:
     # Hybrid rows carry RRF; on a successful rerank, score_is_absolute=True and
     # the threshold must apply to the rerank scores, not the RRF fused score.
-    db = _RecallDB([
-        _row("A", 0.1, rrf=0.9),
-        _row("B", 0.1, rrf=0.8),
-    ])
+    db = _RecallDB(
+        [
+            _row("A", 0.1, rrf=0.9),
+            _row("B", 0.1, rrf=0.8),
+        ]
+    )
     rerank = _ListRerank([(0, 0.6), (1, 0.2)])
     kernel = _kernel(db, rerank=rerank, recall_relevance_threshold=0.5)
     items = await kernel.search(query="Q", top_k=5, session_id="s1")
@@ -507,7 +511,8 @@ async def test_sentinel_not_boosted_by_decay_off() -> None:
     db = _RecallDB([_row("A", 0.1), _row("B", 0.9, occurred_at=old)])
     rerank = _ListRerank([(0, 0.5)])  # only A returned; B -> -1.0 sentinel
     kernel = _kernel(
-        db, rerank=rerank,
+        db,
+        rerank=rerank,
         recall_time_decay_enabled=True,
         recall_time_decay_half_life_days=1.0,
     )
@@ -521,7 +526,8 @@ async def test_sentinel_not_boosted_by_decay_on() -> None:
     db = _RecallDB([_row("A", 0.1), _row("B", 0.9, occurred_at=old)])
     rerank = _ListRerank([(0, 0.5)])
     kernel = _kernel(
-        db, rerank=rerank,
+        db,
+        rerank=rerank,
         rerank_sigmoid_enabled=True,
         recall_time_decay_enabled=True,
         recall_time_decay_half_life_days=1.0,
@@ -707,8 +713,11 @@ async def test_cooldown_keeps_candidates_for_dedup() -> None:
     rows[11]["embedding"] = [0.0, 0.0, 1.0]
     rerank = _ListRerank([])
     kernel = _kernel(
-        _RecallDB(rows), rerank=rerank, rerank_candidates=4,
-        dedup_similarity_threshold=0.95, recall_relevance_threshold=0.0,
+        _RecallDB(rows),
+        rerank=rerank,
+        rerank_candidates=4,
+        dedup_similarity_threshold=0.95,
+        recall_relevance_threshold=0.0,
     )
     kernel._rerank_down_until = time.monotonic() + 60.0
     items = await kernel.search(query="Q", top_k=3, session_id="s1")
@@ -784,7 +793,9 @@ async def test_hot_disable_during_embedding_retries_rerank() -> None:
 
     rerank = _ListRerank([(0, 0.8)])
     kernel = _kernel(
-        _RecallDB([_row("A", 0.5)]), embedding=GatedEmbedding(), rerank=rerank,
+        _RecallDB([_row("A", 0.5)]),
+        embedding=GatedEmbedding(),
+        rerank=rerank,
     )
     kernel._rerank_down_until = time.monotonic() + 60.0
     kernel._rerank_timeout_streak = 1
@@ -927,7 +938,8 @@ async def test_embedding_completed_in_budget_survives_slow_expansion() -> None:
             return result
 
     kernel = _kernel(
-        _RecallDB([_row("A", 0.9)]), embedding=FastEmbedding(),
+        _RecallDB([_row("A", 0.9)]),
+        embedding=FastEmbedding(),
         recall_embed_timeout_ms=100,
     )
 
@@ -1077,7 +1089,9 @@ async def test_late_429_keeps_existing_503_deadline() -> None:
                 status = 429 if text == "standalone" else int(text)
                 request = httpx.Request("POST", "https://example.invalid")
                 response = httpx.Response(status, request=request)
-                raise httpx.HTTPStatusError("upstream", request=request, response=response)
+                raise httpx.HTTPStatusError(
+                    "upstream", request=request, response=response
+                )
 
             async def rerank(self, query, documents, top_k=10):
                 return await self.embed_one(query)
@@ -1202,7 +1216,9 @@ class _FakeEmbedClient:
 
 async def test_embed_client_timeouts_follow_consecutive_gate() -> None:
     client = _FakeEmbedClient()
-    kernel = _kernel(_RecallDB([_row("A", 0.9)]), embedding=EmbeddingService(client, dims=1))
+    kernel = _kernel(
+        _RecallDB([_row("A", 0.9)]), embedding=EmbeddingService(client, dims=1)
+    )
     log = _CaptureRecallLog()
     kernel._recall_log = log
 
@@ -1228,17 +1244,22 @@ async def test_embed_client_timeouts_follow_consecutive_gate() -> None:
 
 
 async def test_rerank_client_timeouts_follow_consecutive_gate() -> None:
-    rerank = _FlakyRerank([
-        httpx.ReadTimeout("client timed out"), [(0, 0.8)],
-        _retry_error(httpx.ConnectTimeout("client timed out")),
-        httpx.ReadTimeout("client timed out again"),
-    ])
+    rerank = _FlakyRerank(
+        [
+            httpx.ReadTimeout("client timed out"),
+            [(0, 0.8)],
+            _retry_error(httpx.ConnectTimeout("client timed out")),
+            httpx.ReadTimeout("client timed out again"),
+        ]
+    )
     kernel = _kernel(_RecallDB([_row("A", 0.5)]), rerank=rerank)
 
     for score, streak in ((0.5, 1), (0.8, 0), (0.5, 1)):
         items = await kernel.search(query="Q", top_k=5, session_id="s1")
         assert items[0].score == score
-        assert kernel._rerank_timeout_streak == streak and kernel._rerank_down_until == 0.0
+        assert (
+            kernel._rerank_timeout_streak == streak and kernel._rerank_down_until == 0.0
+        )
     assert (await kernel.search(query="Q", top_k=5, session_id="s1"))[0].score == 0.5
     assert kernel._rerank_down_until > time.monotonic()
     assert (await kernel.search(query="Q", top_k=5, session_id="s1"))[0].score == 0.5

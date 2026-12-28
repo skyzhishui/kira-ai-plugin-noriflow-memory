@@ -41,6 +41,7 @@ async def await_raises(exc: type[BaseException], awaitable) -> None:
         return
     raise AssertionError(f"expected {exc.__name__} to be raised")
 
+
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 
 _entity_edge = load_module("entity_edge")
@@ -77,26 +78,38 @@ NoriflowMemoryPlugin = _main.NoriflowMemoryPlugin
 
 
 def test_parse_relation_valid_and_bot_endpoint() -> None:
-    rel = parse_relation({
-        "subject_user_id": "u1", "subject_display_name": "小张",
-        "object_user_id": BOT, "object_display_name": "Kira",
-        "label": "姐姐", "statement": "小张说Kira是他的姐姐",
-        "confidence": "high",
-    })
+    rel = parse_relation(
+        {
+            "subject_user_id": "u1",
+            "subject_display_name": "小张",
+            "object_user_id": BOT,
+            "object_display_name": "Kira",
+            "label": "姐姐",
+            "statement": "小张说Kira是他的姐姐",
+            "confidence": "high",
+        }
+    )
     assert rel is not None
     assert rel.subject_user_id == "u1" and rel.object_user_id == BOT
     assert edge_has_bot_endpoint(rel.subject_user_id, rel.object_user_id, BOT)
-    rel2 = parse_relation({
-        "subject_user_id": "u1", "object_user_id": "u2",
-        "label": "室友", "statement": "两人是室友",
-    })
+    rel2 = parse_relation(
+        {
+            "subject_user_id": "u1",
+            "object_user_id": "u2",
+            "label": "室友",
+            "statement": "两人是室友",
+        }
+    )
     assert rel2 is not None and rel2.confidence == "medium"
 
 
 def test_parse_relation_invalid_variants() -> None:
     base = {
-        "subject_user_id": "u1", "object_user_id": "u2",
-        "label": "姐姐", "statement": "陈述", "confidence": "high",
+        "subject_user_id": "u1",
+        "object_user_id": "u2",
+        "label": "姐姐",
+        "statement": "陈述",
+        "confidence": "high",
     }
     assert parse_relation(None) is None
     assert parse_relation("x") is None
@@ -112,15 +125,21 @@ def test_parse_relation_invalid_variants() -> None:
 def test_parse_relation_label_with_endpoint_name_rejected() -> None:
     """Label colliding with an endpoint name (including endpoint display names) is dropped — "A's X is X"-style statement lines are necessarily broken."""
     row = {
-        "subject_user_id": "u1", "subject_display_name": "小张",
-        "object_user_id": "u2", "object_display_name": "老王",
-        "label": "老王", "statement": "小张的老王是老王",
+        "subject_user_id": "u1",
+        "subject_display_name": "小张",
+        "object_user_id": "u2",
+        "object_display_name": "老王",
+        "label": "老王",
+        "statement": "小张的老王是老王",
     }
     assert parse_relation(row) is None
     ok = {
-        "subject_user_id": "u1", "subject_display_name": "M",
-        "object_user_id": "u2", "object_display_name": "小李",
-        "label": "姐姐", "statement": "小M的姐姐是小李",
+        "subject_user_id": "u1",
+        "subject_display_name": "M",
+        "object_user_id": "u2",
+        "object_display_name": "小李",
+        "label": "姐姐",
+        "statement": "小M的姐姐是小李",
     }
     assert parse_relation(ok) is not None
 
@@ -129,21 +148,41 @@ def test_split_reverse_echo_rows() -> None:
     """Mirror already in store and forward absent -> skip; forward in store -> keep; same-batch bidirectional rows: first-arrival wins."""
     existing = {("qq", "u2", "u1", "主人")}
     rows = [
-        {"platform": "qq", "subject_uid": "u1", "object_uid": "u2",
-         "relation_label": "主人"},
-        {"platform": "qq", "subject_uid": "u2", "object_uid": "u1",
-         "relation_label": "主人"},
-        {"platform": "qq", "subject_uid": "u3", "object_uid": "u4",
-         "relation_label": "同学"},
+        {
+            "platform": "qq",
+            "subject_uid": "u1",
+            "object_uid": "u2",
+            "relation_label": "主人",
+        },
+        {
+            "platform": "qq",
+            "subject_uid": "u2",
+            "object_uid": "u1",
+            "relation_label": "主人",
+        },
+        {
+            "platform": "qq",
+            "subject_uid": "u3",
+            "object_uid": "u4",
+            "relation_label": "同学",
+        },
     ]
     kept, skipped = split_reverse_echo_rows(rows, existing)
     assert skipped == 1
     assert [r["subject_uid"] for r in kept] == ["u2", "u3"]
     batch = [
-        {"platform": "qq", "subject_uid": "a", "object_uid": "b",
-         "relation_label": "主人"},
-        {"platform": "qq", "subject_uid": "b", "object_uid": "a",
-         "relation_label": "主人"},
+        {
+            "platform": "qq",
+            "subject_uid": "a",
+            "object_uid": "b",
+            "relation_label": "主人",
+        },
+        {
+            "platform": "qq",
+            "subject_uid": "b",
+            "object_uid": "a",
+            "relation_label": "主人",
+        },
     ]
     kept2, skipped2 = split_reverse_echo_rows(batch, set())
     assert skipped2 == 1 and kept2[0]["subject_uid"] == "a"
@@ -166,10 +205,14 @@ def test_relation_document_id_deterministic() -> None:
 
 def _edge(eid, subject, object_, label, *, sname="", oname=""):
     return {
-        "id": eid, "platform": "qq",
-        "subject_uid": subject, "object_uid": object_,
-        "subject_name": sname, "object_name": oname,
-        "relation_label": label, "statement": f"原始陈述{eid}",
+        "id": eid,
+        "platform": "qq",
+        "subject_uid": subject,
+        "object_uid": object_,
+        "subject_name": sname,
+        "object_name": oname,
+        "relation_label": label,
+        "statement": f"原始陈述{eid}",
         "evidence_count": 1,
         "last_seen": datetime(2026, 9, 7, tzinfo=timezone.utc),
         "occurred_at": datetime(2026, 9, 7, tzinfo=timezone.utc),
@@ -179,17 +222,32 @@ def _edge(eid, subject, object_, label, *, sname="", oname=""):
 _STOP = ["朋友", "认识", "熟人", "网友"]
 
 
-def _select(edges, text, nodes, *, bot=BOT, addressed=False, neighbors=2,
-            lines=3, stopwords=None, session_platform="qq"):
+def _select(
+    edges,
+    text,
+    nodes,
+    *,
+    bot=BOT,
+    addressed=False,
+    neighbors=2,
+    lines=3,
+    stopwords=None,
+    session_platform="qq",
+):
     # Node matching uses composite keys ("platform:uid"): bare uid args
     # get the qq prefix (per _edge's platform) added by the helper,
     # keeping call sites concise
     node_keys = [n if ":" in n else f"qq:{n}" for n in nodes]
     return select_relation_edges(
-        text=text, edges=edges, node_keys=node_keys, bot_uid=bot,
+        text=text,
+        edges=edges,
+        node_keys=node_keys,
+        bot_uid=bot,
         session_platform=session_platform,
-        bot_addressed=addressed, stopwords=stopwords or _STOP,
-        max_neighbors=neighbors, max_lines=lines,
+        bot_addressed=addressed,
+        stopwords=stopwords or _STOP,
+        max_neighbors=neighbors,
+        max_lines=lines,
     )
 
 
@@ -197,8 +255,8 @@ def test_scenario_a_node_plus_label() -> None:
     edges = [_edge(1, "u1", "u2", "姐姐", sname="小张", oname="小李")]
     hit = _select(edges, "小张的姐姐最近怎么样", ["u1"])
     assert [e["_scenario"] for e in hit] == ["A"] and hit[0]["_anchor"] == "qq:u1"
-    assert _select(edges, "小张最近怎么样", ["u1"]) == []          # scenario B
-    assert _select(edges, "群里谁是姐姐", []) == []                 # no name anchor
+    assert _select(edges, "小张最近怎么样", ["u1"]) == []  # scenario B
+    assert _select(edges, "群里谁是姐姐", []) == []  # no name anchor
 
 
 def test_scenario_a_cross_platform_uid_collision() -> None:
@@ -208,12 +266,14 @@ def test_scenario_a_cross_platform_uid_collision() -> None:
     # node relation
     assert _select([edge_qq], "小张的姐姐", ["tg:u1"]) == []
     # same platform hits as usual
-    assert [e["_scenario"] for e in _select([edge_qq], "小张的姐姐", ["qq:u1"])] == ["A"]
+    assert [e["_scenario"] for e in _select([edge_qq], "小张的姐姐", ["qq:u1"])] == [
+        "A"
+    ]
 
 
 def test_scenario_c_bot_edge_hard_gate() -> None:
     bot_edge = _edge(9, "u1", BOT, "姐姐", sname="小张")
-    assert _select([bot_edge], "你姐姐是谁", []) == []              # not AT/replied
+    assert _select([bot_edge], "你姐姐是谁", []) == []  # not AT/replied
     hit = _select([bot_edge], "@Kira 你姐姐是谁", [], addressed=True)
     assert [e["_scenario"] for e in hit] == ["C"]
     hit2 = _select([bot_edge], "小张的姐姐", ["u1"], addressed=False)
@@ -222,46 +282,86 @@ def test_scenario_c_bot_edge_hard_gate() -> None:
 
 def test_select_budgets_and_stopwords() -> None:
     assert _select([_edge(2, "u1", "u3", "朋友")], "小张的朋友", ["u1"]) == []
-    edges = [_edge(3, "u1", "u4", "姐姐"), _edge(4, "u1", "u5", "表哥"),
-             _edge(5, "u1", "u6", "同桌")]
+    edges = [
+        _edge(3, "u1", "u4", "姐姐"),
+        _edge(4, "u1", "u5", "表哥"),
+        _edge(5, "u1", "u6", "同桌"),
+    ]
     assert len(_select(edges, "小张的姐姐和表哥还有同桌", ["u1"], neighbors=2)) == 2
-    edges2 = [_edge(6, "u1", "u4", "姐姐"), _edge(7, "u2", "u5", "表哥"),
-              _edge(8, "u3", "u6", "同桌")]
-    assert len(_select(edges2, "小张的姐姐小林的表哥小周的同桌",
-                       ["u1", "u2", "u3"], lines=2)) == 2
+    edges2 = [
+        _edge(6, "u1", "u4", "姐姐"),
+        _edge(7, "u2", "u5", "表哥"),
+        _edge(8, "u3", "u6", "同桌"),
+    ]
+    assert (
+        len(
+            _select(
+                edges2, "小张的姐姐小林的表哥小周的同桌", ["u1", "u2", "u3"], lines=2
+            )
+        )
+        == 2
+    )
 
 
 def test_statement_line_and_neighbors() -> None:
     edge = _edge(1, "u1", BOT, "姐姐", sname="小张")
-    line = relation_statement_line(edge, bot_uid=BOT, session_platform="qq",
-                                   bot_nickname="Kira",
-                                   time_qualifier="截至9月7日")
+    line = relation_statement_line(
+        edge,
+        bot_uid=BOT,
+        session_platform="qq",
+        bot_nickname="Kira",
+        time_qualifier="截至9月7日",
+    )
     assert line == f"小张(u1)的姐姐是Kira({BOT})（截至9月7日）"
     edge2 = _edge(2, "u1", "u2", "室友")
-    assert relation_statement_line(edge2, bot_uid=BOT, session_platform="qq",
-                                   bot_nickname="Kira",
-                                   time_qualifier="") == "u1(u1)的室友是u2(u2)"
+    assert (
+        relation_statement_line(
+            edge2,
+            bot_uid=BOT,
+            session_platform="qq",
+            bot_nickname="Kira",
+            time_qualifier="",
+        )
+        == "u1(u1)的室友是u2(u2)"
+    )
     # Cross-platform uid collision: a real person whose web-edge endpoint
     # bare uid exactly equals the bot uid is not rendered with the bot
     # nickname
     web_edge = dict(_edge(3, "u1", BOT, "姐姐", sname="小张"))
     web_edge["platform"] = "web"
-    line3 = relation_statement_line(web_edge, bot_uid=BOT, session_platform="qq",
-                                    bot_nickname="Kira", time_qualifier="")
+    line3 = relation_statement_line(
+        web_edge,
+        bot_uid=BOT,
+        session_platform="qq",
+        bot_nickname="Kira",
+        time_qualifier="",
+    )
     assert line3 == f"小张(u1)的姐姐是{BOT}({BOT})"
     hit = _select([edge, edge2], "小张的姐姐和室友", ["u1"])
     assert neighbor_profile_uids(
-        hit, ["qq:u1"], BOT, session_platform="qq", max_profiles=2,
+        hit,
+        ["qq:u1"],
+        BOT,
+        session_platform="qq",
+        max_profiles=2,
     ) == [("qq", "u2", "")]
     hit_bot = _select([edge], "@Kira 你姐姐是谁", [], addressed=True)
     assert neighbor_profile_uids(
-        hit_bot, [], BOT, session_platform="qq", max_profiles=2,
+        hit_bot,
+        [],
+        BOT,
+        session_platform="qq",
+        max_profiles=2,
     ) == [("qq", "u1", "小张")]
     # Cross-platform uid collision: a real person whose web-edge endpoint
     # bare uid collides with the bot uid still enters neighbor profiles
     hit_web = _select([web_edge], "小张的姐姐", ["web:u1"])
     assert neighbor_profile_uids(
-        hit_web, ["web:u1"], BOT, session_platform="qq", max_profiles=2,
+        hit_web,
+        ["web:u1"],
+        BOT,
+        session_platform="qq",
+        max_profiles=2,
     ) == [("web", BOT, "")]
 
 
@@ -302,20 +402,38 @@ def _make_db(pool) -> MemoryDatabase:
 async def test_upsert_entity_edge_sql_and_params() -> None:
     pool = FakeConnPool()
     db = _make_db(pool)
-    await db.upsert_entity_edge([
-        {"platform": "qq", "subject_uid": "u1", "object_uid": "u2",
-         "subject_name": "小张", "object_name": "小李",
-         "relation_label": "姐姐", "statement": "小张说姐姐是小李",
-         "confidence": "high", "occurred_at": datetime(2026, 9, 9, 12, 0),
-         "evidence_key": "s1|2026-09-09", "is_bot_edge": False,
-         "min_evidence": 2},
-        {"platform": "qq", "subject_uid": "u1", "object_uid": BOT,
-         "subject_name": "小张", "object_name": "",
-         "relation_label": "姐姐", "statement": "小张说Kira是他的姐姐",
-         "confidence": "medium", "occurred_at": datetime(2026, 9, 9, 12, 0),
-         "evidence_key": "s1|2026-09-09", "is_bot_edge": True,
-         "min_evidence": 2},
-    ])
+    await db.upsert_entity_edge(
+        [
+            {
+                "platform": "qq",
+                "subject_uid": "u1",
+                "object_uid": "u2",
+                "subject_name": "小张",
+                "object_name": "小李",
+                "relation_label": "姐姐",
+                "statement": "小张说姐姐是小李",
+                "confidence": "high",
+                "occurred_at": datetime(2026, 9, 9, 12, 0),
+                "evidence_key": "s1|2026-09-09",
+                "is_bot_edge": False,
+                "min_evidence": 2,
+            },
+            {
+                "platform": "qq",
+                "subject_uid": "u1",
+                "object_uid": BOT,
+                "subject_name": "小张",
+                "object_name": "",
+                "relation_label": "姐姐",
+                "statement": "小张说Kira是他的姐姐",
+                "confidence": "medium",
+                "occurred_at": datetime(2026, 9, 9, 12, 0),
+                "evidence_key": "s1|2026-09-09",
+                "is_bot_edge": True,
+                "min_evidence": 2,
+            },
+        ]
+    )
     sql, payload = pool.batches[0]
     assert "INSERT INTO memory_entity_edge" in sql
     assert "ON CONFLICT (platform, subject_uid, object_uid, relation_label)" in sql
@@ -337,7 +455,9 @@ async def test_upsert_entity_edge_sql_and_params() -> None:
     # side); the "unknown" family is matched as exact forms (unknown /
     # unknown-user+digits) -- prefix wildcard matching that hit real names
     # was removed
-    assert sql.count("~* '^(unknown|undefined|用户[0-9]+|[0-9]+|未知(用户)?[0-9]*)$'") == 2
+    assert (
+        sql.count("~* '^(unknown|undefined|用户[0-9]+|[0-9]+|未知(用户)?[0-9]*)$'") == 2
+    )
     assert "LIKE '未知%'" not in sql
     pool.batches.clear()
     await db.upsert_entity_edge([])
@@ -346,22 +466,46 @@ async def test_upsert_entity_edge_sql_and_params() -> None:
 
 async def test_upsert_reverse_echo_skipped() -> None:
     """Reverse echo: the mirrored direction key already exists while the forward one does not -> entire row skipped; forward already present -> upsert normally."""
-    mirror_row = {"platform": "qq", "subject_uid": "u2", "object_uid": "u1",
-                  "relation_label": "主人"}
+    mirror_row = {
+        "platform": "qq",
+        "subject_uid": "u2",
+        "object_uid": "u1",
+        "relation_label": "主人",
+    }
     pool = FakeConnPool(fetch_rows=[mirror_row])
     db = _make_db(pool)
-    await db.upsert_entity_edge([
-        {"platform": "qq", "subject_uid": "u1", "object_uid": "u2",
-         "subject_name": "小张", "object_name": "小李",
-         "relation_label": "主人", "statement": "小张称呼小李为主人",
-         "confidence": "medium", "occurred_at": datetime(2026, 9, 9, 12, 0),
-         "evidence_key": "s1|2026-09-09", "is_bot_edge": False, "min_evidence": 2},
-        {"platform": "qq", "subject_uid": "u8", "object_uid": "u9",
-         "subject_name": "小张", "object_name": "小李",
-         "relation_label": "姐姐", "statement": "小张的姐姐是小李",
-         "confidence": "high", "occurred_at": datetime(2026, 9, 9, 12, 0),
-         "evidence_key": "s1|2026-09-09", "is_bot_edge": False, "min_evidence": 2},
-    ])
+    await db.upsert_entity_edge(
+        [
+            {
+                "platform": "qq",
+                "subject_uid": "u1",
+                "object_uid": "u2",
+                "subject_name": "小张",
+                "object_name": "小李",
+                "relation_label": "主人",
+                "statement": "小张称呼小李为主人",
+                "confidence": "medium",
+                "occurred_at": datetime(2026, 9, 9, 12, 0),
+                "evidence_key": "s1|2026-09-09",
+                "is_bot_edge": False,
+                "min_evidence": 2,
+            },
+            {
+                "platform": "qq",
+                "subject_uid": "u8",
+                "object_uid": "u9",
+                "subject_name": "小张",
+                "object_name": "小李",
+                "relation_label": "姐姐",
+                "statement": "小张的姐姐是小李",
+                "confidence": "high",
+                "occurred_at": datetime(2026, 9, 9, 12, 0),
+                "evidence_key": "s1|2026-09-09",
+                "is_bot_edge": False,
+                "min_evidence": 2,
+            },
+        ]
+    )
     assert len(pool.batches) == 1 and len(pool.batches[0][1]) == 1
     assert pool.batches[0][1][0][1] == "u8"  # subject_uid is param $2
 
@@ -395,9 +539,11 @@ async def test_fetch_alias_names_by_owner_owners_contract() -> None:
     entries with non-empty uids = normal parameterized filter query — the short-circuit and filter branches must be
     asserted directly against the db layer; stub tests cannot cover them.
     """
-    pool = FakeConnPool(fetch_rows=[
-        {"platform": "qq", "user_id": "u1", "name": "新昵称"},
-    ])
+    pool = FakeConnPool(
+        fetch_rows=[
+            {"platform": "qq", "user_id": "u1", "name": "新昵称"},
+        ]
+    )
     db = _make_db(pool)
 
     # None = full table: no params, no composite-key filter
@@ -464,18 +610,32 @@ class FakeEncodeEncoder:
         return self.result
 
 
-_REL_A = EncodedRelation("u1", "u2", "姐姐", "小张说姐姐是小李",
-                         confidence="high",
-                         subject_display_name="小张", object_display_name="小李")
-_REL_BOT = EncodedRelation("u1", BOT, "姐姐", "小张说Kira是他的姐姐",
-                           confidence="medium", subject_display_name="小张")
+_REL_A = EncodedRelation(
+    "u1",
+    "u2",
+    "姐姐",
+    "小张说姐姐是小李",
+    confidence="high",
+    subject_display_name="小张",
+    object_display_name="小李",
+)
+_REL_BOT = EncodedRelation(
+    "u1",
+    BOT,
+    "姐姐",
+    "小张说Kira是他的姐姐",
+    confidence="medium",
+    subject_display_name="小张",
+)
 
 
 def _write_kernel(db, encoder, **cfg):
     return LocalMemoryKernel(
         db=db,
         embedding_service=FakeEmbed(),
-        circuit_breaker=MemoryDBCircuitBreaker(failure_threshold=50, recovery_seconds=1.0),
+        circuit_breaker=MemoryDBCircuitBreaker(
+            failure_threshold=50, recovery_seconds=1.0
+        ),
         config=LocalMemoryConfig(**cfg),
         bot_id=BOT,
         encoder=encoder,
@@ -485,13 +645,22 @@ def _write_kernel(db, encoder, **cfg):
 
 async def test_retain_relations_channel_and_gating() -> None:
     contracts = load_module("contracts")
-    encoder = FakeEncodeEncoder((
-        "摘要",
-        [contracts.EncodedFact(user_id="u1", statement="小张是学生",
-                               display_name="小张", category="identity",
-                               confidence="high")],
-        [_REL_A, _REL_BOT], True,
-    ))
+    encoder = FakeEncodeEncoder(
+        (
+            "摘要",
+            [
+                contracts.EncodedFact(
+                    user_id="u1",
+                    statement="小张是学生",
+                    display_name="小张",
+                    category="identity",
+                    confidence="high",
+                )
+            ],
+            [_REL_A, _REL_BOT],
+            True,
+        )
+    )
     db = FakeWriteDB()
     kernel = _write_kernel(db, encoder, relation_extract_enabled=True)
     doc_ids = await kernel.retain_encoded("对话", "s1", user_id="u1", platform="qq")
@@ -515,7 +684,8 @@ async def test_retain_relations_failure_no_half_commit() -> None:
     """
     db = FakeWriteDB(fail_edges=True)
     kernel = _write_kernel(
-        db, FakeEncodeEncoder(("摘要", [], [_REL_A], True)),
+        db,
+        FakeEncodeEncoder(("摘要", [], [_REL_A], True)),
         relation_extract_enabled=True,
     )
     try:
@@ -535,8 +705,9 @@ async def test_encoder_relations_prompt_and_schema() -> None:
         async def run_structured(self, **kwargs):
             self.prompts.append(kwargs["system_prompt"])
             self.schemas.append(kwargs.get("schema"))
-            return json.dumps({"summary": "摘要", "facts": [], "relations": []},
-                              ensure_ascii=False)
+            return json.dumps(
+                {"summary": "摘要", "facts": [], "relations": []}, ensure_ascii=False
+            )
 
     llm = SpyLlm()
     enc = MemoryEncoder(llm=llm, prompt_dir=PLUGIN_DIR / "prompts")
@@ -544,8 +715,9 @@ async def test_encoder_relations_prompt_and_schema() -> None:
     assert "关系提取" not in llm.prompts[0]
 
     llm2 = SpyLlm()
-    enc2 = MemoryEncoder(llm=llm2, prompt_dir=PLUGIN_DIR / "prompts",
-                         relations_enabled=True)
+    enc2 = MemoryEncoder(
+        llm=llm2, prompt_dir=PLUGIN_DIR / "prompts", relations_enabled=True
+    )
     _, _, relations, ok = await enc2.encode("对话", "Kira", BOT)
     assert ok is True and relations == []
     assert "关系提取（relations 扩展数组" in llm2.prompts[0]
@@ -579,10 +751,14 @@ class FakeRecallDB:
         return []
 
     async def fetch_active_edges(self, node_keys, bot_keys=""):
-        self.edge_calls.append({
-            "node_keys": list(node_keys),
-            "bot_keys": list(bot_keys) if isinstance(bot_keys, (list, tuple, set)) else bot_keys,
-        })
+        self.edge_calls.append(
+            {
+                "node_keys": list(node_keys),
+                "bot_keys": list(bot_keys)
+                if isinstance(bot_keys, (list, tuple, set))
+                else bot_keys,
+            }
+        )
         return self.edges
 
     async def fetch_alias_names_by_owner(self, owners=None) -> dict:
@@ -619,18 +795,32 @@ def _recall_kernel(db, persona=None, **cfg):
 async def test_injection_scenario_a_appends_section() -> None:
     db = FakeRecallDB(
         edges=[_edge(1, "u1", "u2", "姐姐", sname="小张", oname="小李")],
-        rows=[{"id": 1, "document_id": "d1", "kind": "chat_summary",
-               "session_id": "s1", "user_id": "u1", "content": "上周小张聊过爬山",
-               "occurred_at": datetime(2026, 9, 1), "relevance": 0.9}],
+        rows=[
+            {
+                "id": 1,
+                "document_id": "d1",
+                "kind": "chat_summary",
+                "session_id": "s1",
+                "user_id": "u1",
+                "content": "上周小张聊过爬山",
+                "occurred_at": datetime(2026, 9, 1),
+                "relevance": 0.9,
+            }
+        ],
     )
     persona = FakePersona()
     kernel = _recall_kernel(db, persona, relation_inject_enabled=True)
     hints = kernel.make_recall_hints(
-        entity_user_keys=["qq:u1"], match_text="小张的姐姐最近怎么样",
+        entity_user_keys=["qq:u1"],
+        match_text="小张的姐姐最近怎么样",
     )
     text = await kernel.build_injection_text(
-        query="小张的姐姐", session_id="s1", top_k=3,
-        user_id="u9", platform="qq", hints=hints,
+        query="小张的姐姐",
+        session_id="s1",
+        top_k=3,
+        user_id="u9",
+        platform="qq",
+        hints=hints,
     )
     assert "# 相关长期记忆" in text and "# 相关人物关系" in text
     assert "小张(u1)的姐姐是小李(u2)（截至9月7日）" in text
@@ -647,11 +837,16 @@ async def test_injection_canonical_name_override() -> None:
     )
     kernel = _recall_kernel(db, relation_inject_enabled=True)
     hints = kernel.make_recall_hints(
-        entity_user_keys=["qq:u1"], match_text="Hy的姐姐最近怎么样",
+        entity_user_keys=["qq:u1"],
+        match_text="Hy的姐姐最近怎么样",
     )
     text = await kernel.build_injection_text(
-        query="Hy的姐姐", session_id="s1", top_k=3,
-        user_id="u9", platform="qq", hints=hints,
+        query="Hy的姐姐",
+        session_id="s1",
+        top_k=3,
+        user_id="u9",
+        platform="qq",
+        hints=hints,
     )
     assert "新昵称(u1)的姐姐是小李(u2)" in text
 
@@ -662,7 +857,10 @@ async def test_injection_scenario_c_and_gate() -> None:
     kernel = _recall_kernel(db, relation_inject_enabled=True)
     hints = kernel.make_recall_hints(match_text="@Kira 你姐姐是谁", bot_addressed=True)
     text = await kernel.build_injection_text(
-        query="你姐姐是谁", session_id="s1", platform="qq", hints=hints,
+        query="你姐姐是谁",
+        session_id="s1",
+        platform="qq",
+        hints=hints,
     )
     assert text.startswith("# 相关人物关系")
     assert f"小张(u1)的姐姐是Kira({BOT})" in text
@@ -671,7 +869,10 @@ async def test_injection_scenario_c_and_gate() -> None:
     kernel2 = _recall_kernel(db2, relation_inject_enabled=True)
     hints2 = kernel2.make_recall_hints(match_text="你姐姐是谁", bot_addressed=False)
     text2 = await kernel2.build_injection_text(
-        query="你姐姐是谁", session_id="s1", platform="qq", hints=hints2,
+        query="你姐姐是谁",
+        session_id="s1",
+        platform="qq",
+        hints=hints2,
     )
     assert text2 == "" and db2.edge_calls == []
 
@@ -680,7 +881,9 @@ def test_select_relation_edges_dual_bot_forms() -> None:
     """Bot uid set semantics: a hit on either form (session id / platform uid) marks a bot-endpoint edge."""
     plat_edge = _edge(12, "9900000004", "u1", "姐姐", oname="小张")
     # dual-form set: platform-uid endpoint edges go through scenario C
-    hit = _select([plat_edge], "你姐姐是谁", [], bot=[BOT, "9900000004"], addressed=True)
+    hit = _select(
+        [plat_edge], "你姐姐是谁", [], bot=[BOT, "9900000004"], addressed=True
+    )
     assert [e["_scenario"] for e in hit] == ["C"]
     assert hit[0]["_anchor"] == "qq:9900000004"
     # session id only (old single form): platform-uid endpoint edges are
@@ -710,17 +913,23 @@ async def test_injection_scenario_c_platform_uid_form() -> None:
     db = FakeRecallDB(edges=edges)
     kernel = _recall_kernel(db, relation_inject_enabled=True)
     hints = kernel.make_recall_hints(
-        match_text="@Kira 你姐姐是谁", bot_addressed=True, bot_user_id="9900000004",
+        match_text="@Kira 你姐姐是谁",
+        bot_addressed=True,
+        bot_user_id="9900000004",
     )
     text = await kernel.build_injection_text(
-        query="你姐姐是谁", session_id="s1", platform="qq", hints=hints,
+        query="你姐姐是谁",
+        session_id="s1",
+        platform="qq",
+        hints=hints,
     )
     assert "Kira(9900000004)的姐姐是小张(u1)" in text
     # edge search is issued with composite keys (bot form x session
     # platform qq; explicit platform uid first + bot_id fallback, both
     # forms)
     assert db.edge_calls and db.edge_calls[0]["bot_keys"] == [
-        "qq:9900000004", f"qq:{BOT}",
+        "qq:9900000004",
+        f"qq:{BOT}",
     ]
 
 
@@ -741,37 +950,54 @@ async def test_injection_disabled_and_stopwords() -> None:
     db = FakeRecallDB(edges=edges)
     kernel = _recall_kernel(db, relation_inject_enabled=False)
     hints = kernel.make_recall_hints(
-        entity_user_keys=["qq:u1"], match_text="小张的朋友和表哥",
+        entity_user_keys=["qq:u1"],
+        match_text="小张的朋友和表哥",
     )
     text = await kernel.build_injection_text(
-        query="小张的朋友", session_id="s1", platform="qq", hints=hints,
+        query="小张的朋友",
+        session_id="s1",
+        platform="qq",
+        hints=hints,
     )
     assert text == "" and db.edge_calls == []
 
     db2 = FakeRecallDB(edges=edges)
     kernel2 = _recall_kernel(db2, relation_inject_enabled=True)
     hints2 = kernel2.make_recall_hints(
-        entity_user_keys=["qq:u1"], match_text="小张的朋友和表哥",
+        entity_user_keys=["qq:u1"],
+        match_text="小张的朋友和表哥",
     )
     text2 = await kernel2.build_injection_text(
-        query="小张的朋友", session_id="s1", platform="qq", hints=hints2,
+        query="小张的朋友",
+        session_id="s1",
+        platform="qq",
+        hints=hints2,
     )
     assert "表哥" in text2 and "朋友" not in text2.replace("# 相关人物关系", "")
 
 
 async def test_injection_budget_caps_lines() -> None:
-    edges = [_edge(1, "u1", "u2", "姐姐"), _edge(2, "u1", "u3", "表哥"),
-             _edge(3, "u1", "u4", "同桌")]
+    edges = [
+        _edge(1, "u1", "u2", "姐姐"),
+        _edge(2, "u1", "u3", "表哥"),
+        _edge(3, "u1", "u4", "同桌"),
+    ]
     db = FakeRecallDB(edges=edges)
     kernel = _recall_kernel(
-        db, relation_inject_enabled=True,
-        relation_inject_max_lines=2, relation_inject_max_neighbors=3,
+        db,
+        relation_inject_enabled=True,
+        relation_inject_max_lines=2,
+        relation_inject_max_neighbors=3,
     )
     hints = kernel.make_recall_hints(
-        entity_user_keys=["qq:u1"], match_text="小张的姐姐表哥同桌",
+        entity_user_keys=["qq:u1"],
+        match_text="小张的姐姐表哥同桌",
     )
     text = await kernel.build_injection_text(
-        query="小张的姐姐", session_id="s1", platform="qq", hints=hints,
+        query="小张的姐姐",
+        session_id="s1",
+        platform="qq",
+        hints=hints,
     )
     assert text.count("\n- ") == 2
 
@@ -798,33 +1024,41 @@ def _bare_plugin():
 def test_bot_addressed_at_and_reply() -> None:
     plugin = _bare_plugin()
     # AT bot (pid hit)
-    assert plugin._bot_addressed(
-        [_Msg([elements.Text("你姐姐是谁"), elements.At(pid=BOT, nickname="Kira")])],
-        "qq:gm:1",
-    ) is True
+    assert (
+        plugin._bot_addressed(
+            [
+                _Msg(
+                    [elements.Text("你姐姐是谁"), elements.At(pid=BOT, nickname="Kira")]
+                )
+            ],
+            "qq:gm:1",
+        )
+        is True
+    )
     # @all does not count
-    assert plugin._bot_addressed(
-        [_Msg([elements.At(pid="all")])], "qq:gm:1"
-    ) is False
+    assert plugin._bot_addressed([_Msg([elements.At(pid="all")])], "qq:gm:1") is False
     # AT others does not count; a bare "you" does not count
-    assert plugin._bot_addressed(
-        [_Msg([elements.At(pid="u9"), elements.Text("你姐姐是谁")])], "qq:gm:1"
-    ) is False
+    assert (
+        plugin._bot_addressed(
+            [_Msg([elements.At(pid="u9"), elements.Text("你姐姐是谁")])], "qq:gm:1"
+        )
+        is False
+    )
     # Reply hits the bot outbound message ID trace set
     plugin._track_bot_message_id("qq:gm:1", "M-100")
-    assert plugin._bot_addressed(
-        [_Msg([elements.Reply(message_id="M-100")])], "qq:gm:1"
-    ) is True
+    assert (
+        plugin._bot_addressed([_Msg([elements.Reply(message_id="M-100")])], "qq:gm:1")
+        is True
+    )
     # Reply pointing at someone else's message does not count
-    assert plugin._bot_addressed(
-        [_Msg([elements.Reply(message_id="M-999")])], "qq:gm:1"
-    ) is False
+    assert (
+        plugin._bot_addressed([_Msg([elements.Reply(message_id="M-999")])], "qq:gm:1")
+        is False
+    )
     # bot uid not learned yet (before the first message): always False
     plugin2 = _bare_plugin()
     plugin2._bot_user_id = ""
-    assert plugin2._bot_addressed(
-        [_Msg([elements.At(pid=BOT)])], "qq:gm:1"
-    ) is False
+    assert plugin2._bot_addressed([_Msg([elements.At(pid=BOT)])], "qq:gm:1") is False
 
 
 def test_track_bot_message_ids_bounded() -> None:

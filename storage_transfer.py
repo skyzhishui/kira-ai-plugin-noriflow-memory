@@ -228,7 +228,9 @@ class StorageTransfer:
             logger.warning("记忆库迁移任务异常退出（%s）", type(error).__name__)
         if self.status["running"]:
             self.status.update(
-                running=False, stage="未完成", finished=int(time.time()),
+                running=False,
+                stage="未完成",
+                finished=int(time.time()),
                 error=safe_error(error) if error else "迁移已取消。",
             )
             self.history.appendleft(dict(self.status))

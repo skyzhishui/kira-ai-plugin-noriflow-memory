@@ -147,11 +147,7 @@ def build_fact_code_alias_rows(
 
 def _word_chars(name: str) -> int:
     """Count of CJK plus alphanumeric characters (symbols/whitespace/decorators not counted)."""
-    return sum(
-        1
-        for ch in name
-        if ch.isalnum() and not ch.isspace()
-    )
+    return sum(1 for ch in name if ch.isalnum() and not ch.isspace())
 
 
 def clean_alias_name(name: str) -> str:
@@ -284,13 +280,15 @@ def build_alias_rows(
     for (platform, uid), variants in by_owner.items():
         ranked = sorted(variants.items(), key=lambda kv: kv[1], reverse=True)
         for variant, last_seen in ranked[: max(variant_cap, 1)]:
-            rows.append({
-                "platform": platform,
-                "user_id": uid,
-                "name": variant,
-                "last_seen": last_seen,
-                "source": source,
-            })
+            rows.append(
+                {
+                    "platform": platform,
+                    "user_id": uid,
+                    "name": variant,
+                    "last_seen": last_seen,
+                    "source": source,
+                }
+            )
     return rows
 
 
@@ -363,7 +361,11 @@ class AliasStore:
         if self._db is None:
             return
         now = time.monotonic()
-        if not force and self._names and now - self._loaded_at < self._REFRESH_TTL_SECONDS:
+        if (
+            not force
+            and self._names
+            and now - self._loaded_at < self._REFRESH_TTL_SECONDS
+        ):
             return
         rows = await self._db.alias_fetch_all()
         names: dict[str, list[tuple[str, str, float]]] = {}
@@ -489,8 +491,6 @@ class AliasStore:
                 skipped.append(display)
                 continue
             for platform, uid in chosen:
-                pair_display = self._display_by_pair.get(
-                    (key, platform, uid), display
-                )
+                pair_display = self._display_by_pair.get((key, platform, uid), display)
                 hits.append((pair_display, platform, uid))
         return hits, skipped

@@ -105,14 +105,16 @@ class FastLlmExit:
         if schema:
             # Structured exit: force the single commit tool; arguments are
             # the result JSON
-            extra["tools"] = [{
-                "type": "function",
-                "function": {
-                    "name": tool_name,
-                    "description": "提交本次任务的结构化结果（JSON 对象，字段遵循参数 schema）",
-                    "parameters": schema,
-                },
-            }]
+            extra["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": tool_name,
+                        "description": "提交本次任务的结构化结果（JSON 对象，字段遵循参数 schema）",
+                        "parameters": schema,
+                    },
+                }
+            ]
             extra["tool_choice"] = "required"
         request = LLMRequest(
             messages=[
@@ -121,7 +123,9 @@ class FastLlmExit:
             ],
             **extra,
         )
-        response = await client.chat(request, temperature=temperature, max_tokens=max_tokens)
+        response = await client.chat(
+            request, temperature=temperature, max_tokens=max_tokens
+        )
         if schema:
             for call in response.tool_calls or []:
                 fn = (call or {}).get("function") or {}

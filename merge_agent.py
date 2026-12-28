@@ -111,7 +111,10 @@ _ADJUDICATE_RESULT_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "cluster_id": {"type": "integer", "description": "候选簇 ID（必须来自输入列表）"},
+                    "cluster_id": {
+                        "type": "integer",
+                        "description": "候选簇 ID（必须来自输入列表）",
+                    },
                     "verdict": {
                         "type": "string",
                         "enum": ["same", "drift", "correction", "unrelated"],
@@ -146,12 +149,18 @@ _RELATION_AUDIT_RESULT_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "id": {"type": "integer", "description": "边编号（必须来自输入列表）"},
+                    "id": {
+                        "type": "integer",
+                        "description": "边编号（必须来自输入列表）",
+                    },
                     "verdict": {
                         "type": "string",
                         "enum": ["ok", "bad"],
                     },
-                    "reason": {"type": "string", "description": "一句话理由（审计日志用）"},
+                    "reason": {
+                        "type": "string",
+                        "description": "一句话理由（审计日志用）",
+                    },
                 },
                 "required": ["id", "verdict"],
             },
@@ -249,9 +258,7 @@ class FactAdjudicator:
         )
         self._loader = PromptLoader(self.prompt_dir)
 
-    async def adjudicate(
-        self, fact: dict, candidates: list[dict]
-    ) -> dict | None:
+    async def adjudicate(self, fact: dict, candidates: list[dict]) -> dict | None:
         """Adjudicate the relation between a new fact and all candidate clusters
         (one LLM call).
 
@@ -317,9 +324,7 @@ class FactAdjudicator:
         verdicts: list[tuple[int, str]] = []
         dropped = 0
         for item in raw_verdicts:
-            cluster_id = (
-                item.get("cluster_id") if isinstance(item, dict) else None
-            )
+            cluster_id = item.get("cluster_id") if isinstance(item, dict) else None
             # Null out bools (JSON true == 1 would pass the membership
             # check); whole floats (1.0) are normalized back to the real
             # id by baseline width, non-whole ones (1.9) are nulled so
@@ -443,7 +448,9 @@ class RelationAuditor:
             edge_id = item.get("id") if isinstance(item, dict) else None
             # Null out bools; normalize whole floats, null non-whole ones
             # (same as FactAdjudicator)
-            if isinstance(edge_id, bool) or (isinstance(edge_id, float) and not edge_id.is_integer()):
+            if isinstance(edge_id, bool) or (
+                isinstance(edge_id, float) and not edge_id.is_integer()
+            ):
                 edge_id = None
             else:
                 try:
@@ -760,9 +767,7 @@ class FactMergeAgent:
             # stage only; the later passes still run, and the skip state
             # still persists in the finally below.
             try:
-                facts = await self._db.fetch_pending_facts(
-                    cfg.merge_batch_size * 3
-                )
+                facts = await self._db.fetch_pending_facts(cfg.merge_batch_size * 3)
             except Exception:
                 await self._record_db_failure()
                 logger.warning(
@@ -771,7 +776,8 @@ class FactMergeAgent:
                 )
                 facts = []
             facts = [
-                f for f in facts
+                f
+                for f in facts
                 if skip_state.get(str(f["id"]), 0) < _ADJUD_MAX_ATTEMPTS
             ][: cfg.merge_batch_size]
             llm_seen_ok = False
@@ -867,7 +873,8 @@ class FactMergeAgent:
                 # correction; the successor's evidence-floor exemption is
                 # cleared)
                 contradict_ids = [
-                    cid for cid, verdict in (verdicts or [])
+                    cid
+                    for cid, verdict in (verdicts or [])
                     if verdict in ("correction", "drift")
                 ]
                 contradict_ids.extend(
@@ -926,7 +933,9 @@ class FactMergeAgent:
                             exc_info=True,
                         )
                 key = {
-                    "merge": "merged", "create": "created", "replace": "replaced"
+                    "merge": "merged",
+                    "create": "created",
+                    "replace": "replaced",
                 }.get(summary.get("action", ""))
                 if key is not None:
                     stats[key] += 1
@@ -982,9 +991,7 @@ class FactMergeAgent:
                 await self._relation_integrity_check()
             except Exception:
                 await self._record_db_failure()
-                logger.warning(
-                    "关系结构自检遍失败（跳过，下周期重试）", exc_info=True
-                )
+                logger.warning("关系结构自检遍失败（跳过，下周期重试）", exc_info=True)
             try:
                 audited, superseded = await self._relation_audit_pass()
             except Exception:
@@ -1086,8 +1093,7 @@ class FactMergeAgent:
         target = min(budget, self._config.merge_batch_size)
         rows = await self._db.fetch_unsummarized_summaries(target * 3)
         rows = [
-            r for r in rows
-            if skip_state.get(str(r["id"]), 0) < _REENCODE_MAX_ATTEMPTS
+            r for r in rows if skip_state.get(str(r["id"]), 0) < _REENCODE_MAX_ATTEMPTS
         ][:target]
         if not rows:
             return 0
@@ -1167,8 +1173,12 @@ class FactMergeAgent:
                 continue
             done += 1
             skip_state.pop(str(row["id"]), None)
-            logger.info("补编码完成: row_id=%s，摘要 %d 字，事实 %d 条",
-                        row["id"], len(summary), len(facts))
+            logger.info(
+                "补编码完成: row_id=%s，摘要 %d 字，事实 %d 条",
+                row["id"],
+                len(summary),
+                len(facts),
+            )
         # Differential counting: failed rows only count as poison attempts
         # when this pass had successes (LLM healthy); write-back failures
         # (DB side) do not count -- that is a transient fault, not a
@@ -1209,13 +1219,12 @@ class FactMergeAgent:
         # related, it would join the relation-aware attribution matching
         # surface of candidate retrieval)
         if self._bot_id:
-            facts = [
-                f for f in facts if f.user_id.strip() != self._bot_id
-            ]
+            facts = [f for f in facts if f.user_id.strip() != self._bot_id]
             for f in facts:
                 if f.related_user_ids:
                     f.related_user_ids = [
-                        r for r in f.related_user_ids
+                        r
+                        for r in f.related_user_ids
                         if (r or "").strip() != self._bot_id
                     ]
         if not facts:
@@ -1238,9 +1247,7 @@ class FactMergeAgent:
         ev_key = evidence_key(row["session_id"], occurred_local)
         for fact, embedding in zip(facts, vectors, strict=False):
             content_hash = hashlib.md5(fact.statement.encode()).hexdigest()[:12]
-            uids = sorted(
-                set([fact.user_id] + [r for r in fact.related_user_ids if r])
-            )
+            uids = sorted(set([fact.user_id] + [r for r in fact.related_user_ids if r]))
             document_id = f"{fact_document_id(uids, row['session_id'], occurred_local)}-{content_hash}"
             await self._db.insert_persona_fact_raw(
                 document_id=document_id,
@@ -1322,7 +1329,8 @@ class FactMergeAgent:
         )
         logger.debug(
             "补编码关系入库: row_id=%s 边 %d 条",
-            row["id"], len(relations),
+            row["id"],
+            len(relations),
         )
 
     def _to_local(self, dt: datetime) -> datetime:
@@ -1380,8 +1388,7 @@ class FactMergeAgent:
         except Exception:
             return False
         return any(
-            skip_state.get(str(r["id"]), 0) < _REENCODE_MAX_ATTEMPTS
-            for r in rows
+            skip_state.get(str(r["id"]), 0) < _REENCODE_MAX_ATTEMPTS for r in rows
         )
 
     async def _load_skip_state(self, key: str) -> dict[str, int]:
@@ -1417,7 +1424,7 @@ class FactMergeAgent:
             return
         try:
             if len(state) > _SKIP_STATE_MAX_ENTRIES:
-                state = dict(list(state.items())[_SKIP_STATE_MAX_ENTRIES // 2:])
+                state = dict(list(state.items())[_SKIP_STATE_MAX_ENTRIES // 2 :])
             await self._db.set_kv(key, json.dumps(state, ensure_ascii=False))
         except Exception:
             logger.warning("跳过名单持久化失败（%s）", key, exc_info=True)
@@ -1447,7 +1454,7 @@ class FactMergeAgent:
         """
         by_id = {c["id"]: c for c in candidates}
         successors: list[int] = []
-        for cid, verdict in (verdicts or []):
+        for cid, verdict in verdicts or []:
             cluster = by_id.get(cid)
             if (
                 verdict == "same"
@@ -1513,7 +1520,10 @@ class FactMergeAgent:
             if cluster is None or cluster.get("status") == "replaced":
                 # Corrections targeting an already-replaced tombstone are moot (the claim was overturned); skip the target
                 continue
-            if fact["confidence"] == "high" and fact["occurred_at"] >= cluster["occurred_at"]:
+            if (
+                fact["confidence"] == "high"
+                and fact["occurred_at"] >= cluster["occurred_at"]
+            ):
                 return "replace", cid
             logger.info(
                 "更正裁定不满足快速通道（confidence=%s，fact.occurred_at=%s，"
@@ -1525,7 +1535,8 @@ class FactMergeAgent:
             )
 
         same_ids = [
-            cid for cid, verdict in verdicts
+            cid
+            for cid, verdict in verdicts
             if verdict == "same"
             and cluster_map.get(cid, {}).get("status") != "replaced"
         ]
@@ -1567,9 +1578,7 @@ class FactMergeAgent:
         except Exception:
             logger.warning("关系边结构自检失败（下周期重试）", exc_info=True)
             return
-        actionable = {
-            k: v for k, v in report.items() if k != "stale_names" and v
-        }
+        actionable = {k: v for k, v in report.items() if k != "stale_names" and v}
         if actionable:
             logger.warning("关系边结构自检发现违例: %s（全量: %s）", actionable, report)
         else:
@@ -1637,9 +1646,7 @@ class FactMergeAgent:
                     watermark, self._config.relation_audit_batch_size
                 )
             except Exception:
-                logger.warning(
-                    "关系审计送审边拉取失败（本遍停止）", exc_info=True
-                )
+                logger.warning("关系审计送审边拉取失败（本遍停止）", exc_info=True)
                 break
             if not edges:
                 break
@@ -1662,7 +1669,9 @@ class FactMergeAgent:
                     try:
                         await self._db.set_kv(_RELATION_AUDIT_KV_KEY, str(watermark))
                     except Exception:
-                        logger.warning("关系审计水位持久化失败（跳批后）", exc_info=True)
+                        logger.warning(
+                            "关系审计水位持久化失败（跳批后）", exc_info=True
+                        )
                 else:
                     logger.info(
                         "关系边语义审计批拿不准/失败（水位 %d 起，顺延下周期）",
@@ -1676,9 +1685,7 @@ class FactMergeAgent:
             # partially-covered batch reuses the poison-batch retry/skip
             # accounting instead of silently escaping.
             covered_ids = {eid for eid, _, _ in result["edges"]}
-            uncovered_ids = [
-                e["id"] for e in edges if e["id"] not in covered_ids
-            ]
+            uncovered_ids = [e["id"] for e in edges if e["id"] not in covered_ids]
             if uncovered_ids:
                 logger.warning(
                     "关系审计批覆盖不完整（水位 %d 起）：送审 %d 条仅覆盖 %d 条"
@@ -1700,9 +1707,7 @@ class FactMergeAgent:
                     watermark = max(e["id"] for e in edges)
                     audited += len(covered_ids)
                     try:
-                        await self._db.set_kv(
-                            _RELATION_AUDIT_KV_KEY, str(watermark)
-                        )
+                        await self._db.set_kv(_RELATION_AUDIT_KV_KEY, str(watermark))
                     except Exception:
                         logger.warning(
                             "关系审计水位持久化失败（跳批后）", exc_info=True
@@ -1724,9 +1729,7 @@ class FactMergeAgent:
                 try:
                     superseded += await self._db.supersede_edges(
                         [eid for eid, _ in bad],
-                        expected_updated_at={
-                            e["id"]: e["updated_at"] for e in edges
-                        },
+                        expected_updated_at={e["id"]: e["updated_at"] for e in edges},
                         reasons=dict(bad),
                     )
                 except Exception:
@@ -1739,17 +1742,13 @@ class FactMergeAgent:
                     break
                 await self._record_db_success()
                 for eid, reason in bad:
-                    logger.info(
-                        "关系边语义审计降级: edge_id=%s reason=%s", eid, reason
-                    )
+                    logger.info("关系边语义审计降级: edge_id=%s reason=%s", eid, reason)
             watermark = max(e["id"] for e in edges)
             audited += len(edges)
             try:
                 await self._db.set_kv(_RELATION_AUDIT_KV_KEY, str(watermark))
             except Exception:
-                logger.warning(
-                    "关系审计水位持久化失败（本遍停止）", exc_info=True
-                )
+                logger.warning("关系审计水位持久化失败（本遍停止）", exc_info=True)
                 break
         return audited, superseded
 
@@ -1868,13 +1867,9 @@ class FactMergeAgent:
             stored = await self._db.get_kv(_SUMMARY_LIFECYCLE_KV_KEY)
             if stored:
                 try:
-                    self._last_summary_lifecycle_at = datetime.fromisoformat(
-                        stored
-                    )
+                    self._last_summary_lifecycle_at = datetime.fromisoformat(stored)
                 except ValueError:
-                    logger.warning(
-                        "摘要归档遍时间戳损坏（忽略并重置）: %r", stored
-                    )
+                    logger.warning("摘要归档遍时间戳损坏（忽略并重置）: %r", stored)
             if self._last_summary_lifecycle_at is None:
                 # First pass deferred: the initial timestamp is pushed
                 # forward; once the first run stamps the marker, actual
@@ -1885,12 +1880,9 @@ class FactMergeAgent:
                     self._config.summary_lifecycle_interval_days,
                 )
                 first_at = now + timedelta(
-                    days=first_delay_days
-                    - self._config.summary_lifecycle_interval_days
+                    days=first_delay_days - self._config.summary_lifecycle_interval_days
                 )
-                await self._db.set_kv(
-                    _SUMMARY_LIFECYCLE_KV_KEY, first_at.isoformat()
-                )
+                await self._db.set_kv(_SUMMARY_LIFECYCLE_KV_KEY, first_at.isoformat())
                 self._last_summary_lifecycle_at = first_at
                 logger.info(
                     "摘要归档遍首次运行：初始化时间戳（首遍延后 %d 天，"
@@ -1915,9 +1907,7 @@ class FactMergeAgent:
         )
         self._last_summary_lifecycle_at = now
         try:
-            await self._db.set_kv(
-                _SUMMARY_LIFECYCLE_KV_KEY, now.isoformat()
-            )
+            await self._db.set_kv(_SUMMARY_LIFECYCLE_KV_KEY, now.isoformat())
         except Exception:
             # Benign-archiving symmetry with the decay pass: the in-memory
             # guard already prevents an in-process double-run; only a

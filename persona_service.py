@@ -46,7 +46,9 @@ SLOW_CALL_THRESHOLD_MS = 500.0
 # consumer-side cross-plugin contract).
 INJECTION_HEADER = "# 用户画像-背景信息"
 INJECTION_DISCLAIMER = "以下记录属于内部推理素材，回复时请概括转述，不要逐字照读。"
-INJECTION_FOOTER = "把它当作理解对方的一份额外参考即可；一旦与当前对话冲突，以当前对话为准。"
+INJECTION_FOOTER = (
+    "把它当作理解对方的一份额外参考即可；一旦与当前对话冲突，以当前对话为准。"
+)
 
 # Fixed section order: (category, section title, PersonProfile field).
 # Field names are the upstream persona module's runtime serialization
@@ -83,6 +85,7 @@ _ALIAS_NAMES_LIMIT = 5
 
 def _profile_heading(display_name: str, user_id: str) -> str:
     """Label a merged profile with the account that triggered this lookup."""
+
     def clean(value: str) -> str:
         field = " ".join(sanitize_envelope_field(value).splitlines())
         return field.replace("[", "【").replace("]", "】").replace("|", "｜")
@@ -270,7 +273,9 @@ class LocalPersonaService:
             return ""
         logger.debug(
             "画像注入 session=%s: 1 人 [%s+%s]",
-            session_id, user_id, platform,
+            session_id,
+            user_id,
+            platform,
         )
         return (
             f"{INJECTION_HEADER}\n"
@@ -286,9 +291,7 @@ class LocalPersonaService:
     ) -> str:
         started = time.perf_counter()
         try:
-            return await self._build_multi_profile_text_impl(
-                candidates, session_id
-            )
+            return await self._build_multi_profile_text_impl(candidates, session_id)
         finally:
             elapsed_ms = (time.perf_counter() - started) * 1000
             logger.debug(
@@ -337,8 +340,10 @@ class LocalPersonaService:
             # qq/web linked pair both appear in candidates, only one copy
             # injects
             keys = self._linked_keys(candidate.platform, candidate.user_id)
-            identity_key = tuple(keys) if keys is not None else (
-                (candidate.platform, candidate.user_id),
+            identity_key = (
+                tuple(keys)
+                if keys is not None
+                else ((candidate.platform, candidate.user_id),)
             )
             if identity_key in seen:
                 continue
@@ -356,15 +361,15 @@ class LocalPersonaService:
                 continue
             heading = _profile_heading(display_name, candidate.user_id)
             blocks.append(f"{heading}\n{markdown}")
-            injected_names.append(
-                f"[{candidate.user_id}+{display_name}]"
-            )
+            injected_names.append(f"[{candidate.user_id}+{display_name}]")
 
         if not blocks:
             return ""
         logger.debug(
             "画像注入 session=%s: %d 人 %s",
-            session_id, len(injected_names), "".join(injected_names),
+            session_id,
+            len(injected_names),
+            "".join(injected_names),
         )
         return (
             f"{INJECTION_HEADER}\n"
@@ -455,8 +460,9 @@ class LocalPersonaService:
         for category, title, _ in _SECTION_ORDER:
             items = sections.get(category, [])
             if category in _TIME_LABELED_CATEGORIES:
-                lines = [f"- {s}{_label(ts)}" for s, ts in items
-                ] or [f"- {_EMPTY_ITEM}"]
+                lines = [f"- {s}{_label(ts)}" for s, ts in items] or [
+                    f"- {_EMPTY_ITEM}"
+                ]
             else:
                 lines = [f"- {s}" for s, _ in items] or [f"- {_EMPTY_ITEM}"]
             parts.append(f"## {title}\n" + "\n".join(lines))
@@ -465,9 +471,9 @@ class LocalPersonaService:
                     f"## {_ALIAS_SECTION_TITLE}\n"
                     + f"- {'、'.join(alias_names[:_ALIAS_NAMES_LIMIT])}"
                 )
-        uncertain_lines = [
-            f"- {s}{_label(ts)}" for s, ts in uncertain
-        ] or [f"- {_EMPTY_ITEM}"]
+        uncertain_lines = [f"- {s}{_label(ts)}" for s, ts in uncertain] or [
+            f"- {_EMPTY_ITEM}"
+        ]
         parts.append(f"## {_UNCERTAIN_TITLE}\n" + "\n".join(uncertain_lines))
         return "\n\n".join(parts)
 
@@ -493,13 +499,13 @@ class LocalPersonaService:
         if not blacklist:
             return markdown
         lines = markdown.splitlines()
-        filtered = [
-            line for line in lines if not any(kw in line for kw in blacklist)
-        ]
+        filtered = [line for line in lines if not any(kw in line for kw in blacklist)]
         if len(filtered) < len(lines):
             logger.info(
                 "画像话题黑名单过滤: %d -> %d 行（黑名单: %s）",
-                len(lines), len(filtered), blacklist,
+                len(lines),
+                len(filtered),
+                blacklist,
             )
         # All effective items filtered out (only section titles and "no
         # entries yet" placeholders remain) counts as no content — return

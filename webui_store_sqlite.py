@@ -103,7 +103,7 @@ async def fetch_users_data(backend, keyword: str, page: int, size: int) -> dict:
             {where}
             GROUP BY l.platform, l.user_id
             ORDER BY max(l.updated_at) DESC
-            LIMIT ${len(params)+2} OFFSET ${len(params)+1}
+            LIMIT ${len(params) + 2} OFFSET ${len(params) + 1}
             """,
             *params,
             (page - 1) * size,
@@ -118,9 +118,7 @@ async def fetch_users_data(backend, keyword: str, page: int, size: int) -> dict:
             from .db.sqlite import _Params
 
             p = _Params(None)
-            pair_sql = ", ".join(
-                f"({p.add(a)}, {p.add(b)})" for a, b in pairs
-            )
+            pair_sql = ", ".join(f"({p.add(a)}, {p.add(b)})" for a, b in pairs)
             raw_names = await conn.fetch(
                 f"""
                 SELECT platform, user_id, display_name FROM (
@@ -171,17 +169,14 @@ async def delete_fact(backend, fact_id: int) -> dict:
                 ids = []
             ids = [int(i) for i in ids if int(i) != int(fact_id)]
             await conn.execute(
-                "UPDATE memory_fact_cluster SET source_fact_ids = $2 "
-                "WHERE id = $1",
+                "UPDATE memory_fact_cluster SET source_fact_ids = $2 WHERE id = $1",
                 int(cluster["id"]),
                 json.dumps(ids),
             )
     return dict(row)
 
 
-async def fetch_clusters_data(
-    backend, page: int, size: int, filters: dict
-) -> dict:
+async def fetch_clusters_data(backend, page: int, size: int, filters: dict) -> dict:
     """Fact cluster paginated browsing: raw query (unnest EXISTS -> json_each)."""
     conditions: list[str] = []
     params: list = []
@@ -220,7 +215,7 @@ async def fetch_clusters_data(
                        AS source_fact_count
             FROM memory_fact_cluster {where}
             ORDER BY score DESC, updated_at DESC, id ASC
-            LIMIT ${len(params)+2} OFFSET ${len(params)+1}
+            LIMIT ${len(params) + 2} OFFSET ${len(params) + 1}
             """,
             *params,
             (page - 1) * size,
@@ -237,7 +232,11 @@ async def select_cluster_for_update(conn, cluster_id: int):
 
 
 async def update_cluster_row(
-    conn, cluster_id: int, statement: str, score, status: str,
+    conn,
+    cluster_id: int,
+    statement: str,
+    score,
+    status: str,
     statement_changed: bool,
 ) -> None:
     """Cluster correction UPDATE (SQLite: timestamp supplied by Python; same signature as the pg version)."""
@@ -294,9 +293,7 @@ async def fetch_relation_graph_data(backend) -> dict:
             from .db.sqlite import _Params
 
             p = _Params(None)
-            pair_sql = ", ".join(
-                f"({p.add(a)}, {p.add(b)})" for a, b in sorted(owners)
-            )
+            pair_sql = ", ".join(f"({p.add(a)}, {p.add(b)})" for a, b in sorted(owners))
             alias_rows = [
                 dict(r)
                 for r in await conn.fetch(

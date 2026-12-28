@@ -76,14 +76,28 @@ except ImportError:  # pragma: no cover
     _np = None
 
 # Column sets restored on read (aligned with asyncpg behavior)
-_TS_COLUMNS = frozenset({
-    "occurred_at", "written_at", "updated_at", "created_at",
-    "last_evidence_at", "demoted_at", "contradicted_at", "superseded_at",
-    "first_seen", "last_seen",
-})
-_JSON_COLUMNS = frozenset({
-    "participants", "related_user_ids", "evidence_keys", "source_fact_ids",
-})
+_TS_COLUMNS = frozenset(
+    {
+        "occurred_at",
+        "written_at",
+        "updated_at",
+        "created_at",
+        "last_evidence_at",
+        "demoted_at",
+        "contradicted_at",
+        "superseded_at",
+        "first_seen",
+        "last_seen",
+    }
+)
+_JSON_COLUMNS = frozenset(
+    {
+        "participants",
+        "related_user_ids",
+        "evidence_keys",
+        "source_fact_ids",
+    }
+)
 _BOOL_COLUMNS = frozenset({"summarized", "unsummarized", "has_embedding"})
 
 # Migration version registry DDL (same structure as the PG side;
@@ -122,7 +136,8 @@ def _pack_vector(vec: list[float] | None, dims: int) -> bytes | None:
     if dims and len(vec) != dims:
         logger.warning(
             "embedding 维度不一致（%d != %d），按缺失向量写入（待补算回填）",
-            len(vec), dims,
+            len(vec),
+            dims,
         )
         return None
     return struct.pack(f"<{len(vec)}f", *vec)
@@ -183,7 +198,7 @@ def _cosine(a: list[float], b: list[float]) -> float | None:
         nb += y * y
     if na == 0.0 or nb == 0.0:
         return None
-    return dot / ((na ** 0.5) * (nb ** 0.5))
+    return dot / ((na**0.5) * (nb**0.5))
 
 
 def _overlap_cond(p, col: str, keys: list[str]) -> str | None:
@@ -314,7 +329,8 @@ class SQLiteMemoryDatabase(MemoryBackend):
 
         try:
             conn = await aiosqlite.connect(
-                str(path), isolation_level=None  # autocommit: this layer manages transactions explicitly
+                str(path),
+                isolation_level=None,  # autocommit: this layer manages transactions explicitly
             )
         except Exception:
             raise
@@ -367,9 +383,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
         applied: list[int] = []
         async with self.pool.acquire() as conn:
             await conn.execute(_MIGRATIONS_TABLE_DDL)
-            rows = await conn.fetch(
-                "SELECT version FROM _memory_local_migrations"
-            )
+            rows = await conn.fetch("SELECT version FROM _memory_local_migrations")
             done = {int(r["version"]) for r in rows}
             for path in sorted(directory.glob("*.sql")):
                 match = _MIGRATION_NAME_RE.match(path.name)
@@ -426,9 +440,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 if (
                     not isinstance(parsed, list)
                     or not parsed
-                    or not all(
-                        isinstance(e, str) and len(e) == 1 for e in parsed
-                    )
+                    or not all(isinstance(e, str) and len(e) == 1 for e in parsed)
                 ):
                     continue
                 joined = "".join(parsed)
@@ -502,15 +514,26 @@ class SQLiteMemoryDatabase(MemoryBackend):
                     ON CONFLICT (document_id) DO NOTHING
                     RETURNING id
                     """,
-                document_id, kind, platform, session_id, group_id,
-                user_id, _json_list(participants), content, occurred,
-                written, blob, 1 if summarized else 0, search_text,
+                document_id,
+                kind,
+                platform,
+                session_id,
+                group_id,
+                user_id,
+                _json_list(participants),
+                content,
+                occurred,
+                written,
+                blob,
+                1 if summarized else 0,
+                search_text,
             )
             if row is not None and search_text:
                 await conn.execute(
                     "INSERT INTO memory_chat_summary_fts (summary_id, text)"
                     " VALUES ($1, $2)",
-                    row["id"], search_text,
+                    row["id"],
+                    search_text,
                 )
 
     async def insert_persona_fact_raw(
@@ -555,10 +578,19 @@ class SQLiteMemoryDatabase(MemoryBackend):
                         $13, $14)
                 ON CONFLICT (document_id) DO NOTHING
                 """,
-                document_id, platform, user_id,
-                _json_list(related_user_ids), display_name, category,
-                statement, confidence, session_id, group_id, evidence_key,
-                sqlite_format_ts(occurred_at), _now_ts(),
+                document_id,
+                platform,
+                user_id,
+                _json_list(related_user_ids),
+                display_name,
+                category,
+                statement,
+                confidence,
+                session_id,
+                group_id,
+                evidence_key,
+                sqlite_format_ts(occurred_at),
+                _now_ts(),
                 _pack_vector(embedding, self._embedding_dims),
             )
 
@@ -607,7 +639,9 @@ class SQLiteMemoryDatabase(MemoryBackend):
         if scope not in ("session", "user", "user_session"):
             raise ValueError(f"不支持的检索 scope: {scope}")
 
-        p = _Params(None)  # first-slot placeholder (cosine runs in Python; SQL never consumes it)
+        p = _Params(
+            None
+        )  # first-slot placeholder (cosine runs in Python; SQL never consumes it)
         conds: list[str] = []
 
         if scope == "session":
@@ -674,16 +708,14 @@ class SQLiteMemoryDatabase(MemoryBackend):
             if platform:
                 exp_pin += f" AND platform = {p.add(platform)}"
             user_blocks.append(
-                "(" + " OR ".join(exp_parts) + ") AND summarized"
-                f" AND {exp_pin}"
+                "(" + " OR ".join(exp_parts) + f") AND summarized AND {exp_pin}"
             )
         if ent_parts and not cross_session and session_id:
             ent_pin = f"session_id = {p.add(session_id)}"
             if platform:
                 ent_pin += f" AND platform = {p.add(platform)}"
             user_blocks.append(
-                "(" + " OR ".join(ent_parts) + ") AND summarized"
-                f" AND {ent_pin}"
+                "(" + " OR ".join(ent_parts) + f") AND summarized AND {ent_pin}"
             )
         if user_blocks:
             if session_id:
@@ -692,9 +724,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 )
                 if platform:
                     bot_self_cond += f" AND platform = {p.add(platform)}"
-                conds.append(
-                    "(" + " OR ".join(user_blocks) + f" OR ({bot_self_cond}))"
-                )
+                conds.append("(" + " OR ".join(user_blocks) + f" OR ({bot_self_cond}))")
             else:
                 conds.append("(" + " OR ".join(user_blocks) + ")")
 
@@ -709,9 +739,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
         # (memory_kernel.build_injection_text).
         if exclude_content_keywords:
             patterns = [
-                _like_contains_pattern(kw)
-                for kw in exclude_content_keywords
-                if kw
+                _like_contains_pattern(kw) for kw in exclude_content_keywords if kw
             ]
             conds.extend(
                 f"content NOT LIKE {p.add(pattern)} ESCAPE '\\'" for pattern in patterns
@@ -908,13 +936,9 @@ class SQLiteMemoryDatabase(MemoryBackend):
             if current_platform:
                 plat_sql = f" AND platform = {p.add(current_platform)}"
             type_sql = (
-                "group_id <> ''"
-                if current_session_type == "gm"
-                else "group_id = ''"
+                "group_id <> ''" if current_session_type == "gm" else "group_id = ''"
             )
-            excluded_sql = (
-                f"NOT (session_id = {sid_ph}{plat_sql} AND {type_sql})"
-            )
+            excluded_sql = f"NOT (session_id = {sid_ph}{plat_sql} AND {type_sql})"
         now_dt = _ensure_tz(datetime.now(timezone.utc))
         now_ts = sqlite_format_ts(now_dt)
         conds = [
@@ -995,9 +1019,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
             sim = _cosine(emb, query_vec)
             if sim is None:
                 continue
-            out.append(
-                {"id": row["id"], "content": row["content"], "score": sim}
-            )
+            out.append({"id": row["id"], "content": row["content"], "score": sim})
         return out
 
     # ------------------------------------------------------------------
@@ -1081,7 +1103,10 @@ class SQLiteMemoryDatabase(MemoryBackend):
                         search_text = $4
                     WHERE id = $1
                     """,
-                row_id, content, blob, search_text,
+                row_id,
+                content,
+                blob,
+                search_text,
             )
             await conn.execute(
                 "DELETE FROM memory_chat_summary_fts WHERE summary_id = $1",
@@ -1091,7 +1116,8 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 await conn.execute(
                     "INSERT INTO memory_chat_summary_fts"
                     " (summary_id, text) VALUES ($1, $2)",
-                    row_id, search_text,
+                    row_id,
+                    search_text,
                 )
 
     async def fetch_missing_search_text(self, limit: int) -> list[tuple[int, str]]:
@@ -1112,7 +1138,8 @@ class SQLiteMemoryDatabase(MemoryBackend):
             await conn.execute(
                 f"UPDATE {CHAT_SUMMARY_TABLE} SET search_text = $2 "  # noqa: S608
                 "WHERE id = $1",
-                row_id, search_text,
+                row_id,
+                search_text,
             )
             await conn.execute(
                 "DELETE FROM memory_chat_summary_fts WHERE summary_id = $1",
@@ -1122,7 +1149,8 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 await conn.execute(
                     "INSERT INTO memory_chat_summary_fts"
                     " (summary_id, text) VALUES ($1, $2)",
-                    row_id, search_text,
+                    row_id,
+                    search_text,
                 )
 
     async def fetch_recent_rollout_summaries(
@@ -1152,9 +1180,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
             count_params = [session_id, int(skip_batches)] + (
                 [platform] if platform else []
             )
-            bot_in_window = int(
-                await conn.fetchval(count_sql, *count_params) or 0
-            )
+            bot_in_window = int(await conn.fetchval(count_sql, *count_params) or 0)
             offset = max(0, int(skip_batches) - bot_in_window)
             rows = await conn.fetch(
                 f"SELECT document_id, content, occurred_at, kind "  # noqa: S608
@@ -1241,7 +1267,11 @@ class SQLiteMemoryDatabase(MemoryBackend):
                                                 (SELECT value FROM json_each($4))))
                         ORDER BY updated_at DESC LIMIT $5
                         """,  # noqa: S608
-                        platform, category, user_id, _json_list(related), top_k,
+                        platform,
+                        category,
+                        user_id,
+                        _json_list(related),
+                        top_k,
                     )
                 )
                 return rows
@@ -1262,7 +1292,10 @@ class SQLiteMemoryDatabase(MemoryBackend):
                                       WHERE je.value IN
                                             (SELECT value FROM json_each($4))))
                     """,  # noqa: S608
-                    platform, category, user_id, _json_list(related),
+                    platform,
+                    category,
+                    user_id,
+                    _json_list(related),
                 )
             )
         candidates: list[dict] = []
@@ -1347,9 +1380,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
                     cluster_id,
                 )
                 if row is None:
-                    raise RuntimeError(
-                        f"入簇目标簇不存在: cluster_id={cluster_id}"
-                    )
+                    raise RuntimeError(f"入簇目标簇不存在: cluster_id={cluster_id}")
                 # In-transaction read-modify-write (BEGIN IMMEDIATE
                 # serializes writers, no race window, plan §5.2); time
                 # columns stay TEXT (fixed ISO format, lexicographic =
@@ -1391,8 +1422,15 @@ class SQLiteMemoryDatabase(MemoryBackend):
                             updated_at = $10
                         WHERE id = $1
                         """,  # noqa: S608
-                    cluster_id, score, count, _json_list(keys), status,
-                    demoted_at, contradicted_at, last_evidence, occurred,
+                    cluster_id,
+                    score,
+                    count,
+                    _json_list(keys),
+                    status,
+                    demoted_at,
+                    contradicted_at,
+                    last_evidence,
+                    occurred,
                     now,
                 )
                 # Profile-row sync: for already-profiled clusters the
@@ -1404,10 +1442,16 @@ class SQLiteMemoryDatabase(MemoryBackend):
                     "UPDATE memory_user_profile SET score = $2, "
                     "updated_at = CASE WHEN score <> $2 THEN $3 "
                     "ELSE updated_at END WHERE cluster_id = $1",
-                    cluster_id, score, now,
+                    cluster_id,
+                    score,
+                    now,
                 )
-                return {"action": "merge", "cluster_id": cluster_id,
-                        "score": score, "status": status}
+                return {
+                    "action": "merge",
+                    "cluster_id": cluster_id,
+                    "score": score,
+                    "status": status,
+                }
 
             raw = await conn.fetchrow(
                 """
@@ -1434,9 +1478,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
                     else float(promote_threshold)
                 )
                 create_status = (
-                    "profiled"
-                    if float(start_score) >= create_threshold
-                    else "active"
+                    "profiled" if float(start_score) >= create_threshold else "active"
                 )
                 row = await conn.fetchrow(
                     f"""
@@ -1450,12 +1492,18 @@ class SQLiteMemoryDatabase(MemoryBackend):
                                 $9, $9, $10, $11, $12, $12)
                         RETURNING id
                         """,  # noqa: S608
-                    raw["platform"], raw["user_id"], raw["category"],
-                    raw["statement"], float(start_score), create_status,
+                    raw["platform"],
+                    raw["user_id"],
+                    raw["category"],
+                    raw["statement"],
+                    float(start_score),
+                    create_status,
                     _json_list([raw["evidence_key"]]),
                     _json_list([int(fact_id)]),
-                    raw["occurred_at"], raw["related_user_ids"],
-                    raw["embedding"], now,
+                    raw["occurred_at"],
+                    raw["related_user_ids"],
+                    raw["embedding"],
+                    now,
                 )
                 if create_status == "profiled":
                     # Immediate promote on cluster creation (PG parity,
@@ -1471,13 +1519,21 @@ class SQLiteMemoryDatabase(MemoryBackend):
                             source="VALUES ($1, $2, $3, $4, $5, $6, $7)",
                             updated_at="$8",
                         ),
-                        raw["platform"], raw["user_id"], raw["category"],
-                        int(row["id"]), raw["statement"],
+                        raw["platform"],
+                        raw["user_id"],
+                        raw["category"],
+                        int(row["id"]),
+                        raw["statement"],
                         float(start_score),
-                        raw["related_user_ids"] or "[]", now,
+                        raw["related_user_ids"] or "[]",
+                        now,
                     )
-                return {"action": "create", "cluster_id": int(row["id"]),
-                        "score": float(start_score), "status": create_status}
+                return {
+                    "action": "create",
+                    "cluster_id": int(row["id"]),
+                    "score": float(start_score),
+                    "status": create_status,
+                }
 
             # action == "replace": the new cluster inherits the old
             # cluster's score and the old one demotes to replaced
@@ -1513,19 +1569,27 @@ class SQLiteMemoryDatabase(MemoryBackend):
                             $11, $12, $12)
                     RETURNING id
                     """,  # noqa: S608
-                raw["platform"], raw["user_id"], raw["category"],
-                raw["statement"], new_score, new_status,
+                raw["platform"],
+                raw["user_id"],
+                raw["category"],
+                raw["statement"],
+                new_score,
+                new_status,
                 _json_list([raw["evidence_key"]]),
                 _json_list([int(fact_id)]),
-                raw["occurred_at"], raw["related_user_ids"],
-                raw["embedding"], now,
+                raw["occurred_at"],
+                raw["related_user_ids"],
+                raw["embedding"],
+                now,
             )
             new_id = int(row["id"])
             demoted = await conn.execute(
                 f"UPDATE {FACT_CLUSTER_TABLE} SET status = 'replaced', "  # noqa: S608
                 "score = score * 0.5, replaced_by = $2, updated_at = $3 "
                 "WHERE id = $1 AND status <> 'replaced'",
-                cluster_id, new_id, now,
+                cluster_id,
+                new_id,
+                now,
             )
             if not demoted.endswith(" 1"):
                 # Concurrent writer already tombstoned the cluster: fail
@@ -1549,14 +1613,23 @@ class SQLiteMemoryDatabase(MemoryBackend):
                         source="VALUES ($1, $2, $3, $4, $5, $6, $7)",
                         updated_at="$8",
                     ),
-                    raw["platform"], raw["user_id"], raw["category"],
-                    new_id, raw["statement"], new_score,
-                    raw["related_user_ids"], now,
+                    raw["platform"],
+                    raw["user_id"],
+                    raw["category"],
+                    new_id,
+                    raw["statement"],
+                    new_score,
+                    raw["related_user_ids"],
+                    now,
                 )
-            return {"action": "replace", "cluster_id": new_id,
-                    "score": new_score, "status": new_status,
-                    "replaced_cluster_id": cluster_id,
-                    "replaced_score": float(old["score"]) * 0.5}
+            return {
+                "action": "replace",
+                "cluster_id": new_id,
+                "score": new_score,
+                "status": new_status,
+                "replaced_cluster_id": cluster_id,
+                "replaced_score": float(old["score"]) * 0.5,
+            }
 
     async def decay_pass(
         self,
@@ -1602,20 +1675,15 @@ class SQLiteMemoryDatabase(MemoryBackend):
                         parts = str(key).split(":")
                         if len(parts) >= 2 and parts[1]:
                             pairs.add((parts[0], parts[1]))
-                pairs = {
-                    (p or "", u or "") for p, u in pairs if u
-                }
-                await conn.execute(
-                    "DROP TABLE IF EXISTS temp._decay_active_pairs"
-                )
+                pairs = {(p or "", u or "") for p, u in pairs if u}
+                await conn.execute("DROP TABLE IF EXISTS temp._decay_active_pairs")
                 await conn.execute(
                     "CREATE TEMP TABLE _decay_active_pairs "
                     "(platform TEXT, user_id TEXT)"
                 )
                 if pairs:
                     await conn.executemany(
-                        "INSERT INTO temp._decay_active_pairs "
-                        "VALUES ($1, $2)",
+                        "INSERT INTO temp._decay_active_pairs VALUES ($1, $2)",
                         sorted(pairs),
                     )
                 gate = (
@@ -1624,9 +1692,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
                     "AND a.user_id = memory_fact_cluster.user_id)"
                 )
             if anchor_profile_size > 0:
-                await conn.execute(
-                    "DROP TABLE IF EXISTS temp._decay_anchors"
-                )
+                await conn.execute("DROP TABLE IF EXISTS temp._decay_anchors")
                 await conn.execute(
                     "CREATE TEMP TABLE _decay_anchors "
                     "(platform TEXT, user_id TEXT, cluster_id INTEGER)"
@@ -1685,9 +1751,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 commitment_cutoff,
             )
             expired_ids = [int(r["id"]) for r in expired_rows]
-            expired_recent = sum(
-                1 for r in expired_rows if r["category"] == "recent"
-            )
+            expired_recent = sum(1 for r in expired_rows if r["category"] == "recent")
             expired_commitment = sum(
                 1 for r in expired_rows if r["category"] == "commitment"
             )
@@ -1698,15 +1762,15 @@ class SQLiteMemoryDatabase(MemoryBackend):
                     f"UPDATE {FACT_CLUSTER_TABLE} SET "  # noqa: S608
                     f"status = 'pending_uncertain', demoted_at = $1, "
                     f"updated_at = $1 WHERE id IN ({phs})",
-                    now, *expired_ids,
+                    now,
+                    *expired_ids,
                 )
                 # DELETE has no $1 (now) prefix param — placeholders run
                 # $1..$n on their own and must not reuse the $2..$n+1
                 # prepared for the UPDATE (misbound / out-of-bounds)
                 del_phs = ", ".join(f"${i + 1}" for i in range(len(expired_ids)))
                 del_status = await conn.execute(
-                    "DELETE FROM memory_user_profile WHERE cluster_id "
-                    f"IN ({del_phs})",
+                    f"DELETE FROM memory_user_profile WHERE cluster_id IN ({del_phs})",
                     *expired_ids,
                 )
                 # Await before splitting: chaining .rsplit directly onto
@@ -1722,7 +1786,10 @@ class SQLiteMemoryDatabase(MemoryBackend):
                     "THEN $3 ELSE score * $1 END, updated_at = $4"
                 )
                 decay_params: list = [
-                    decay_factor, sticky_evidence_count, demote_threshold, now,
+                    decay_factor,
+                    sticky_evidence_count,
+                    demote_threshold,
+                    now,
                 ]
             else:
                 score_set = "score = score * $1, updated_at = $2"
@@ -1753,14 +1820,14 @@ class SQLiteMemoryDatabase(MemoryBackend):
                     f"UPDATE {FACT_CLUSTER_TABLE} SET "  # noqa: S608
                     f"status = 'pending_uncertain', demoted_at = $1, "
                     f"updated_at = $1 WHERE id IN ({phs})",
-                    now, *demoted_ids,
+                    now,
+                    *demoted_ids,
                 )
                 # Same as above: the DELETE placeholders run $1..$n on
                 # their own
                 del_phs = ", ".join(f"${i + 1}" for i in range(len(demoted_ids)))
                 del_status = await conn.execute(
-                    "DELETE FROM memory_user_profile WHERE cluster_id "
-                    f"IN ({del_phs})",
+                    f"DELETE FROM memory_user_profile WHERE cluster_id IN ({del_phs})",
                     *demoted_ids,
                 )
                 demoted_cleaned = int(del_status.rsplit(" ", 1)[-1])
@@ -1775,7 +1842,8 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 "updated_at = $1 WHERE status = 'pending_uncertain' "
                 "AND COALESCE(demoted_at, last_evidence_at, occurred_at) < $2"
                 f"{gate}",
-                now, dead_cutoff,
+                now,
+                dead_cutoff,
             )
 
             await conn.execute("DROP TABLE IF EXISTS temp._decay_anchors")
@@ -1818,7 +1886,8 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 await conn.execute(
                     f"UPDATE {FACT_CLUSTER_TABLE} SET "  # noqa: S608
                     f"status = 'profiled', updated_at = $1 WHERE id IN ({phs})",
-                    now, *ids,
+                    now,
+                    *ids,
                 )
                 await conn.executemany(
                     PROFILE_UPSERT_SQL.format(
@@ -1827,14 +1896,18 @@ class SQLiteMemoryDatabase(MemoryBackend):
                     ),
                     [
                         (
-                            r["platform"], r["user_id"], r["category"],
-                            int(r["id"]), r["canonical_statement"],
+                            r["platform"],
+                            r["user_id"],
+                            r["category"],
+                            int(r["id"]),
+                            r["canonical_statement"],
                             float(r["score"]),
                             # JSON TEXT -> JSON TEXT pass-through (the
                             # column stores the same encoding; feeding it
                             # through _json_list would iterate the string
                             # char-by-char and corrupt it)
-                            r["related_user_ids"] or "[]", now,
+                            r["related_user_ids"] or "[]",
+                            now,
                         )
                         for r in promoted
                     ],
@@ -1860,7 +1933,9 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 ON CONFLICT (key) DO UPDATE
                 SET value = excluded.value, updated_at = excluded.updated_at
                 """,
-                key, value, _now_ts(),
+                key,
+                value,
+                _now_ts(),
             )
 
     # ------------------------------------------------------------------
@@ -1903,8 +1978,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
         bounded at ~tens of thousands of rows, millisecond cost)."""
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT platform, user_id, name, last_seen "
-                "FROM memory_entity_alias"
+                "SELECT platform, user_id, name, last_seen FROM memory_entity_alias"
             )
         out = []
         for r in rows:
@@ -1950,7 +2024,6 @@ class SQLiteMemoryDatabase(MemoryBackend):
         """(platform, uid) -> latest non-placeholder alias (canonical-name
         resolution source for the graph read side)."""
         async with self.pool.acquire() as conn:
-
             # None = whole table (original semantics); empty list / empty
             # after filtering = no owners to resolve, return {}
             if owners is not None:
@@ -1958,9 +2031,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 if not pairs:
                     return {}
                 p = _Params(None)
-                pair_sql = ", ".join(
-                    f"({p.add(a)}, {p.add(b)})" for a, b in pairs
-                )
+                pair_sql = ", ".join(f"({p.add(a)}, {p.add(b)})" for a, b in pairs)
                 rows = await conn.fetch(
                     "SELECT a.platform, a.user_id, a.name "
                     "FROM memory_entity_alias a "
@@ -2034,9 +2105,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
             return
         rows, stopped = filter_stopword_rows(rows, label_stopwords)
         if stopped:
-            logger.info(
-                "关系边写侧停用拦截 %d 条（label 命中停用表）", stopped
-            )
+            logger.info("关系边写侧停用拦截 %d 条（label 命中停用表）", stopped)
         if not rows:
             return
         # Echo pre-check and the write must share one connection (same
@@ -2061,7 +2130,8 @@ class SQLiteMemoryDatabase(MemoryBackend):
                     r["object_name"],
                     r["relation_label"],
                     r["statement"],
-                    "pending" if r["is_bot_edge"] and int(r["min_evidence"]) > 1
+                    "pending"
+                    if r["is_bot_edge"] and int(r["min_evidence"]) > 1
                     else "active",
                     r["confidence"],
                     sqlite_format_ts(_ensure_tz(r["occurred_at"])),
@@ -2189,8 +2259,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
             isinstance(bot_keys, (str, bytes)) and bot_keys
         ):
             raise TypeError(
-                "fetch_active_edges 收 \"platform:uid\" 复合键列表，"
-                "不接受单值字符串"
+                'fetch_active_edges 收 "platform:uid" 复合键列表，不接受单值字符串'
             )
         keys = [str(k or "") for k in (node_keys or []) if k]
         bots = sorted(str(k or "") for k in (bot_keys or []) if k)
@@ -2267,9 +2336,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 reason = reason_map.get(edge_id, "")
                 if expected_updated_at:
                     ts = expected_updated_at.get(edge_id)
-                    ts_text = (
-                        sqlite_format_ts(_ensure_tz(ts)) if ts else None
-                    )
+                    ts_text = sqlite_format_ts(_ensure_tz(ts)) if ts else None
                     if ts_text is None:
                         continue
                     row = await conn.fetchrow(
@@ -2279,7 +2346,10 @@ class SQLiteMemoryDatabase(MemoryBackend):
                         "ELSE supersede_reason END "
                         "WHERE id = $1 AND updated_at = $4 "
                         "AND status <> 'superseded' RETURNING id",
-                        edge_id, now, reason, ts_text,
+                        edge_id,
+                        now,
+                        reason,
+                        ts_text,
                     )
                 else:
                     row = await conn.fetchrow(
@@ -2289,7 +2359,9 @@ class SQLiteMemoryDatabase(MemoryBackend):
                         "ELSE supersede_reason END "
                         "WHERE id = $1 AND status <> 'superseded' "
                         "RETURNING id",
-                        edge_id, now, reason,
+                        edge_id,
+                        now,
+                        reason,
                     )
                 if row is not None:
                     count += 1
@@ -2343,7 +2415,8 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 "superseded_at = $1, supersede_reason = 'source cluster "
                 "removed', updated_at = $1 "
                 f"WHERE id IN ({phs})",
-                _now_ts(), *doomed,
+                _now_ts(),
+                *doomed,
             )
         return len(doomed)
 
@@ -2571,8 +2644,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 limit,
             )
         return [
-            (r["canonical_statement"], sqlite_parse_ts(r["occurred_at"]))
-            for r in rows
+            (r["canonical_statement"], sqlite_parse_ts(r["occurred_at"])) for r in rows
         ]
 
     async def fetch_profile_sections_multi(
@@ -2594,9 +2666,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
             if not pairs:
                 return {}
             p = _Params(None)
-            pair_sql = ", ".join(
-                f"({p.add(a)}, {p.add(b)})" for a, b in pairs
-            )
+            pair_sql = ", ".join(f"({p.add(a)}, {p.add(b)})" for a, b in pairs)
             rows = await conn.fetch(
                 f"""
                 SELECT category, statement, occurred_at FROM (
@@ -2651,9 +2721,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
             if not pairs:
                 return []
             p = _Params(None)
-            pair_sql = ", ".join(
-                f"({p.add(a)}, {p.add(b)})" for a, b in pairs
-            )
+            pair_sql = ", ".join(f"({p.add(a)}, {p.add(b)})" for a, b in pairs)
             rows = await conn.fetch(
                 f"""
                 SELECT canonical_statement, occurred_at
@@ -2678,8 +2746,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 *p.values,
             )
         return [
-            (r["canonical_statement"], sqlite_parse_ts(r["occurred_at"]))
-            for r in rows
+            (r["canonical_statement"], sqlite_parse_ts(r["occurred_at"])) for r in rows
         ]
 
     async def fetch_latest_display_name_multi(
@@ -2692,9 +2759,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
             if not pairs:
                 return None
             p = _Params(None)
-            pair_sql = ", ".join(
-                f"({p.add(a)}, {p.add(b)})" for a, b in pairs
-            )
+            pair_sql = ", ".join(f"({p.add(a)}, {p.add(b)})" for a, b in pairs)
             value = await conn.fetchval(
                 "SELECT f.display_name FROM memory_persona_fact_raw f "
                 f"WHERE (f.platform, f.user_id) IN ({pair_sql}) "
@@ -2793,10 +2858,19 @@ class SQLiteMemoryDatabase(MemoryBackend):
                     display_name)
                 RETURNING id
                 """,
-                document_id, platform, user_id,
-                _json_list(related_user_ids), display_name, category,
-                statement, confidence, session_id, group_id, evidence_key,
-                sqlite_format_ts(_ensure_tz(occurred_at)), _now_ts(),
+                document_id,
+                platform,
+                user_id,
+                _json_list(related_user_ids),
+                display_name,
+                category,
+                statement,
+                confidence,
+                session_id,
+                group_id,
+                evidence_key,
+                sqlite_format_ts(_ensure_tz(occurred_at)),
+                _now_ts(),
                 _pack_vector(embedding, self._embedding_dims),
             )
         return int(row["id"]) if row else None
@@ -2827,9 +2901,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
         if only_inactive:
             statuses = ("replaced", "dead", "pending_uncertain")
         elif include_inactive:
-            statuses = (
-                ("active", "profiled", "replaced", "dead", "pending_uncertain")
-            )
+            statuses = ("active", "profiled", "replaced", "dead", "pending_uncertain")
         else:
             statuses = ("active", "profiled")
         p = _Params(None)
@@ -2860,8 +2932,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
                     "SELECT id, platform, user_id, category, "
                     "canonical_statement, score, status, evidence_count, "
                     "contradicted_at, occurred_at, replaced_by, embedding "
-                    f"FROM {FACT_CLUSTER_TABLE} WHERE "
-                    + " AND ".join(conds),
+                    f"FROM {FACT_CLUSTER_TABLE} WHERE " + " AND ".join(conds),
                     *p.values,
                 )
             )
@@ -2934,7 +3005,8 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 await conn.execute(
                     f"UPDATE {FACT_CLUSTER_TABLE} SET status = 'dead', "
                     "updated_at = $2 WHERE id = $1",
-                    cluster_id, now,
+                    cluster_id,
+                    now,
                 )
                 await conn.execute(
                     PROFILE_DELETE_BY_CLUSTER_SQL,
@@ -2954,7 +3026,8 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 await conn.execute(
                     f"UPDATE {FACT_CLUSTER_TABLE} SET contradicted_at = $2 "
                     "WHERE id = $1 AND contradicted_at IS NULL",
-                    cluster_id, now,
+                    cluster_id,
+                    now,
                 )
                 return {
                     "changed": True,
@@ -2969,18 +3042,16 @@ class SQLiteMemoryDatabase(MemoryBackend):
             await conn.execute(
                 f"UPDATE {FACT_CLUSTER_TABLE} SET status = 'active', "
                 "demoted_at = NULL, updated_at = $2 WHERE id = $1",
-                cluster_id, now,
+                cluster_id,
+                now,
             )
             return {"changed": True, "status": "active", "replaced_by": None}
 
-    async def restore_summary(
-        self, summary_id: int, session_id: str = ""
-    ) -> bool:
+    async def restore_summary(self, summary_id: int, session_id: str = "") -> bool:
         """Restore an archived summary (clear archived, keep reinforcement)."""
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
-                "SELECT session_id, archived FROM memory_chat_summary "
-                "WHERE id = $1",
+                "SELECT session_id, archived FROM memory_chat_summary WHERE id = $1",
                 summary_id,
             )
             if row is None or not row["archived"]:
@@ -2991,7 +3062,8 @@ class SQLiteMemoryDatabase(MemoryBackend):
             await conn.execute(
                 "UPDATE memory_chat_summary SET archived = 0, "
                 "archived_at = NULL, last_recall_at = $2 WHERE id = $1",
-                summary_id, _now_ts(),
+                summary_id,
+                _now_ts(),
             )
         return True
 
@@ -3065,9 +3137,7 @@ class SQLiteMemoryDatabase(MemoryBackend):
     @staticmethod
     def _lifecycle_cutoff(reinforce_window_days: int) -> str:
         """Reinforcement-window cutoff as canonical SQLite TEXT (UTC)."""
-        boundary = datetime.now(timezone.utc) - timedelta(
-            days=reinforce_window_days
-        )
+        boundary = datetime.now(timezone.utc) - timedelta(days=reinforce_window_days)
         return sqlite_format_ts(boundary)
 
     async def reinforce_summaries(self, document_ids: list[str]) -> None:
@@ -3081,5 +3151,6 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 f"{len(document_ids) + 1}, "
                 "recall_count = recall_count + 1 "
                 f"WHERE document_id IN ({phs}) AND NOT archived",
-                *document_ids, _now_ts(),
+                *document_ids,
+                _now_ts(),
             )
