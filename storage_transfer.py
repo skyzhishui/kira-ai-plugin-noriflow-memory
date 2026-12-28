@@ -30,6 +30,17 @@ from .storage_targets import (
 )
 
 ROOT = Path(__file__).parent
+CLOSE_GRACE = 2.0
+
+
+async def _file_operation(operation, *args):
+    """Drain a filesystem worker before rollback, even if its waiter is cancelled."""
+    worker = asyncio.create_task(asyncio.to_thread(operation, *args))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        await worker
+        raise
 
 
 def guarded(func):
@@ -85,7 +96,8 @@ class StorageTransfer:
         self.events = deque()
         self.task = None
         self.plan = None
-        self.checking = False
+        self.checking = None
+        self._interruptible = True
         self.closed = False
         self.status = {"running": False}
         self.history = deque(maxlen=10)
@@ -117,8 +129,14 @@ class StorageTransfer:
 
     async def preview(self, body):
         self.available()
-        self.checking = True
         self.plan = None
+        self.checking = asyncio.create_task(self._preview(body))
+        try:
+            return await self.checking
+        finally:
+            self.checking = None
+
+    async def _preview(self, body):
         p = self.plugin
         try:
             saved = dict(p.ctx.plugin_mgr.get_plugin_config(p._plugin_id()) or {})
@@ -126,14 +144,14 @@ class StorageTransfer:
                 raise TransferError("正在使用的数据库已变化，请重新打开设置页。")
             pg = p._backend_name == "sqlite"
             admin_dsn = ""
-            if (
-                p._config.embedding_dims != 1024
-                or int(saved.get("embedding_dims", 1024)) != 1024
-            ):
-                raise TransferError("PostgreSQL 要求配置与实际向量均为 1024 维。")
             stamp = None
-            create = body.get("create") is True
             if pg:
+                dims = saved.get("embedding_dims")
+                if p._config.embedding_dims != 1024 or (
+                    dims not in (None, "") and int(dims) != 1024
+                ):
+                    raise TransferError("PostgreSQL 要求配置与实际向量均为 1024 维。")
+                create = body.get("create") is True
                 dsn = (body.get("dsn") or saved.get("dsn") or "").strip()
                 if not dsn:
                     raise TransferError("请填写目标 PostgreSQL 连接串。")
@@ -144,7 +162,7 @@ class StorageTransfer:
                 path = sqlite_path(
                     p._plugin_data_dir(),
                     saved.get("sqlite_path"),
-                    (body.get("filename") or "").strip(),
+                    body.get("filename") or "",
                 )
                 changes = {"storage_backend": "sqlite", "sqlite_path": str(path)}
                 target, stamp = await asyncio.to_thread(sqlite_check, path)
@@ -153,6 +171,7 @@ class StorageTransfer:
             async with p._db.pool.acquire() as conn:
                 await check_schema(conn, not pg)
                 sizes = await counts(conn, not pg)
+            self.check_saved(saved)
             token = secrets.token_urlsafe(24)
             self.plan = (
                 token,
@@ -168,8 +187,6 @@ class StorageTransfer:
             return {"token": token, "counts": sizes, "target": target}
         except Exception as exc:
             raise HTTPException(status_code=400, detail=safe_error(exc)) from None
-        finally:
-            self.checking = False
 
     def expire(self, token):
         if self.plan and self.plan[0] == token:
@@ -195,16 +212,42 @@ class StorageTransfer:
             "switched": False,
             "copied": 0,
         }
+        self._interruptible = True
         self.task = asyncio.create_task(
             self.run(*plan[2:]), name="noriflow-storage-transfer"
         )
+        self.task.add_done_callback(self._job_done)
         return dict(self.status)
 
+    def _job_done(self, task):
+        # A task cancelled before its first step never enters run()'s finally.
+        if task is not self.task:
+            return
+        self.task = None
+        error = None if task.cancelled() else task.exception()
+        if error:
+            logger.warning("记忆库迁移任务异常退出（%s）", type(error).__name__)
+        if self.status["running"]:
+            self.status.update(
+                running=False, stage="未完成", finished=int(time.time()),
+                error=safe_error(error) if error else "迁移已取消。",
+            )
+            self.history.appendleft(dict(self.status))
+
     async def close(self):
+        """Stop admission, then drain workers before the plugin closes its pool."""
         self.closed = True
         self.plan = None
-        if self.task:
-            await asyncio.shield(self.task)
+        workers = {t for t in (self.checking, self.task) if t is not None}
+        if not workers:
+            return
+        _, pending = await asyncio.wait(workers, timeout=CLOSE_GRACE)
+        for worker in pending:
+            # Do not interrupt publication, replay or rollback during shutdown.
+            if worker is self.checking or self._interruptible:
+                worker.cancel()
+        # Collect child cancellation/errors without swallowing caller cancellation.
+        await asyncio.shield(asyncio.gather(*workers, return_exceptions=True))
 
     async def persist_pending(self, sid):
         """Require the exact pending snapshot, even if the guarded upsert skipped it."""
@@ -233,6 +276,9 @@ class StorageTransfer:
                     p._append_history(*args, replay=True)
                     continue
                 sid = args[0]
+                parts = sid.split(":", 2)
+                if len(parts) != 3 or not all(parts) or parts[1] not in ("dm", "gm"):
+                    continue
                 try:
                     await p._on_session_memory_updated_impl(
                         SimpleNamespace(payload={"session": sid}), snapshot_only=True
@@ -244,6 +290,7 @@ class StorageTransfer:
             for sid in touched:
                 try:
                     await self.persist_pending(sid)
+                    failed.discard(sid)
                     pending.add(sid)
                 except Exception:
                     failed.add(sid)
@@ -294,6 +341,7 @@ class StorageTransfer:
                 await self.persist_pending(sid)
             yield
         finally:
+            self._interruptible = False
             try:
                 await self.replay()
             finally:
@@ -366,7 +414,7 @@ class StorageTransfer:
                 publication = SQLitePublication(
                     path, stamp, preview["backup"], expected=preview["counts"]
                 )
-                cfg.sqlite_path = str(await asyncio.to_thread(publication.stage))
+                cfg.sqlite_path = str(await _file_operation(publication.stage))
             target = create_backend(cfg)
             await target.connect()
             if pg:
@@ -378,10 +426,11 @@ class StorageTransfer:
             async with self.maintenance():
                 self.check_saved(saved)
                 await copy_database(p._db, target, self.status)
+                self._interruptible = False
                 if publication:
                     self.status.update(stage="备份并安装新库")
                     await target.close()
-                    await asyncio.to_thread(publication.publish)
+                    await _file_operation(publication.publish)
                     if publication.keep:
                         self.status["backup"] = str(publication.old)
                     if switch:
@@ -392,18 +441,22 @@ class StorageTransfer:
                     self.status["pg_copied"] = True
                 if switch:
                     await self.activate(target, changes, saved)
-                success = True
+            success = True
+        except asyncio.CancelledError:
+            self.status["error"] = "迁移已取消。"
+            raise
         except Exception as exc:
             self.status["error"] = safe_error(exc)
             logger.warning(
                 "记忆库迁移未完成（%s）：%s", type(exc).__name__, self.status["error"]
             )
         finally:
+            self._interruptible = False
             try:
                 if target and not self.status["switched"]:
                     await target.close()
                 if publication:
-                    await asyncio.to_thread(
+                    await _file_operation(
                         publication.finish, success or self.status["switched"]
                     )
                     if not success and not self.status["switched"]:

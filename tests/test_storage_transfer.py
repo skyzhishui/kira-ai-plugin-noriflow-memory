@@ -15,7 +15,7 @@ import unittest
 from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from plugin_env import load_modules
 from test_noriflow_memory import FakeCtx, FakeSession, make_msg
@@ -195,10 +195,139 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b"bad database")
             with self.assertRaises(targets.TransferError):
                 targets.sqlite_path(path.parent, None, "../test.db")
+            for name in ("a:b.db", "a\nb.db", "\tname.db", "x\x7f.sqlite", "\x00test.db"):
+                with self.subTest(name=name), self.assertRaises(targets.TransferError):
+                    targets.sqlite_path(path.parent, None, name)
             with self.assertRaises(targets.TransferError):
                 targets.pg_address(
                     "postgresql://user@server/database?passfile=/example"
                 )
+
+
+class LifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        ctx = FakeCtx(fast_llm=False, embedding=False, rerank=False)
+        ctx.get_plugin_data_dir = lambda: Path(tmp.name)
+        p = self.p = main.NoriflowMemoryPlugin(ctx, {"storage_backend": "sqlite"})
+        ctx.plugin_mgr.get_plugin_config = lambda key: p.plugin_cfg
+        await p.initialize()
+        self.addAsyncCleanup(p.terminate)
+        self.jobs = p._transfer
+
+    async def test_replay_invalid_sessions_and_retry(self):
+        sid = "qq:dm:42"
+        invalid = ["test", "qq:dm", "qq::42", "qq:system:42"]
+        plugin = Mock(_retain_pending=dict.fromkeys([*invalid, sid], object()))
+        plugin._on_session_memory_updated_impl = AsyncMock()
+        plugin._retain_interval_for.return_value = 1
+        transfer = jobs.StorageTransfer(plugin)
+        transfer.events.extend((s,) for s in [*invalid, sid])
+
+        async def persist(key):
+            self.assertEqual(key, sid)
+            if transfer.persist_pending.await_count == 1:
+                transfer.events.append((sid,))
+                raise OSError()
+
+        transfer.persist_pending = AsyncMock(side_effect=persist)
+        await transfer.replay()
+        self.assertEqual(transfer.persist_pending.await_count, 2)
+        plugin._flush_pending_batch.assert_called_once_with(sid)
+        self.assertNotIn("warning", transfer.status)
+
+    async def test_failed_resume_is_not_success(self):
+        transfer = self.jobs
+        target = AsyncMock()
+        target.dialect = "postgres"
+        with (
+            patch.object(jobs, "pg_check", return_value={"create": False}),
+            patch.object(jobs, "create_backend", return_value=target),
+            patch.object(jobs, "copy_database", new_callable=AsyncMock),
+            patch.object(transfer, "replay", side_effect=RuntimeError()),
+        ):
+            scan = await transfer.preview({"dsn": "postgresql://user@host/db"})
+            transfer.start({"confirm": True, "token": scan["token"]})
+            await transfer.task
+        self.assertEqual(transfer.status["stage"], "未完成")
+        self.assertIn("error", transfer.history[0])
+        self.assertFalse(transfer.paused)
+        self.assertIsNone(transfer.task)
+
+    async def test_status_guard(self):
+        self.jobs.paused = True
+        with self.assertRaises(main.HTTPException) as error:
+            await self.p.api_encode_backfill_status()
+        self.assertEqual(error.exception.status_code, 409)
+
+    async def test_close_drains_preview_and_invalidates_plan(self):
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def check(*args, **kwargs):
+            started.set()
+            await release.wait()
+            return {"create": False}
+
+        with patch.object(jobs, "pg_check", check):
+            preview = asyncio.create_task(self.jobs.preview({"dsn": "postgresql://user@host/db"}))
+            await asyncio.wait_for(started.wait(), 1)
+            close = asyncio.create_task(self.jobs.close())
+            await asyncio.sleep(0)
+            release.set()
+            self.assertFalse(close.done())
+            await close
+            await asyncio.gather(preview, return_exceptions=True)
+        self.assertFalse(self.jobs.checking)
+        self.assertIsNone(self.jobs.plan)
+
+    async def test_cancel_before_start_does_not_break_terminate(self):
+        with patch.object(jobs, "pg_check", return_value={"create": False}):
+            scan = await self.jobs.preview({"dsn": "postgresql://user@host/db"})
+            self.jobs.start({"confirm": True, "token": scan["token"]})
+            self.jobs.task.cancel()
+            await self.p.terminate()
+        self.assertFalse(self.p._ready)
+        self.assertFalse(self.jobs.status["running"])
+        self.assertEqual(self.jobs.history[0]["stage"], "未完成")
+        self.assertIsNone(self.jobs.task)
+
+    async def test_shutdown_cancels_slow_copy_and_drains_rollback(self):
+        started, rolled_back = asyncio.Event(), asyncio.Event()
+
+        async def slow_copy(*args):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await asyncio.sleep(0)
+                rolled_back.set()
+
+        target = AsyncMock()
+        with (
+            patch.object(jobs, "pg_check", return_value={"create": False}),
+            patch.object(jobs, "create_backend", return_value=target),
+            patch.object(jobs, "copy_database", slow_copy),
+            patch.object(jobs, "CLOSE_GRACE", 0.01),
+        ):
+            scan = await self.jobs.preview({"dsn": "postgresql://user@host/db"})
+            self.jobs.start({"confirm": True, "token": scan["token"]})
+            await asyncio.wait_for(started.wait(), 1)
+            await asyncio.wait_for(self.jobs.close(), 1)
+        self.assertTrue(rolled_back.is_set())
+        self.assertFalse(self.jobs.paused)
+        self.assertIsNone(self.jobs.task)
+        self.assertEqual(self.jobs.status["stage"], "未完成")
+        target.close.assert_awaited_once()
+
+    async def test_failed_task_does_not_break_terminate(self):
+        async def fail():
+            raise RuntimeError()
+
+        self.jobs.task = asyncio.create_task(fail())
+        await asyncio.sleep(0)
+        await self.p.terminate()
+        self.assertFalse(self.p._ready)
 
 
 @unittest.skipUnless(
@@ -316,6 +445,28 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         req = {"dsn": daily, "admin_dsn": dsn, "create": True, "switch": True}
         with self.assertRaises(main.HTTPException):
             await p.api_transfer_preview({**req, "source": "postgres"})
+        p.plugin_cfg["embedding_dims"] = None
+        await p.api_transfer_preview({**req, "test": True})
+        p.plugin_cfg["embedding_dims"] = 768
+        with self.assertRaises(main.HTTPException):
+            await p.api_transfer_preview({**req, "test": True})
+        del p.plugin_cfg["embedding_dims"]
+        admin = await jobs.asyncpg.connect(dsn, database="postgres")
+        try:
+            await admin.execute("ALTER ROLE memory_user CREATEDB")
+            with self.assertRaisesRegex(targets.TransferError, "vector"):
+                await targets.pg_check(daily, True, admin_dsn=daily)
+            await admin.execute("ALTER ROLE memory_user NOCREATEDB")
+            await admin.execute("REVOKE CONNECT ON DATABASE postgres FROM PUBLIC")
+            for execute in (False, True):
+                with self.assertRaisesRegex(targets.TransferError, "维护库"):
+                    await targets.pg_check(daily, True, execute=execute, admin_dsn=dsn)
+            await admin.execute("GRANT CONNECT ON DATABASE postgres TO PUBLIC")
+            with self.assertRaises(jobs.asyncpg.InvalidAuthorizationSpecificationError):
+                await targets.pg_check(daily.replace(user_password, "invalid"), True, execute=True, admin_dsn=dsn)
+            self.assertFalse(await admin.fetchval("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname='mem-test')"))
+        finally:
+            await admin.close()
         async with p._db.pool.acquire() as c:
             await c.execute(
                 "UPDATE memory_chat_summary SET embedding=$1 WHERE id=1", b"bad"
@@ -389,7 +540,9 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(p._backend_name, "postgres")
         self.assertFalse(list(root.glob("*.bak_*")))
         self.assertEqual(targets.sqlite_check(path)[0]["counts"][copier.SUMMARY], 131)
+        p._config.embedding_dims = p.plugin_cfg["embedding_dims"] = 768
         await self.transfer(p, {"switch": False, "filename": "extra.db"})
+        p._config.embedding_dims = p.plugin_cfg["embedding_dims"] = 1024
         self.assertEqual(p._backend_name, "postgres")
         self.assertTrue((root / "extra.db").exists())
         session = FakeSession(sid="123", stype="dm")

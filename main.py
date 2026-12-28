@@ -5243,6 +5243,7 @@ class NoriflowMemoryPlugin(BasePlugin):
         return {"kicked": True}
 
     @register.api(method="GET", path="/memory/encode/backfill/status")
+    @guarded
     async def api_encode_backfill_status(self):
         """Status for the encode button: backlog size + last cycle result.
 

@@ -30,6 +30,14 @@ function memoryTransferCard(ui, settings) {
   }
   form.addEventListener("input", reset);
   function build(info) {
+    if (!info.ready || !["sqlite", "postgres"].includes(info.backend)) {
+      pg = undefined;
+      reset();
+      form.replaceChildren(el("legend", {}, ["记忆服务未就绪"]));
+      form.disabled = true;
+      output.replaceChildren(line("请先检查源库配置。"));
+      return;
+    }
     pg = info.backend === "sqlite";
     target.type = pg ? "password" : "text";
     target.placeholder = pg ? (info.saved_dsn ? "留空使用已保存的 PostgreSQL 连接串" : "postgresql://账号:密码@主机:端口/库名") : info.sqlite;
@@ -45,15 +53,14 @@ function memoryTransferCard(ui, settings) {
       el("div", { class: "transfer-actions" }, [button(pg ? "测试连接" : "检查文件", () => scan(true)), button("扫描记忆库", () => scan(false)), start]),
       preview,
     );
-    form.disabled = !info.ready;
-    if (!info.ready) output.replaceChildren(line("记忆服务未就绪，请先检查源库配置。"));
+    form.disabled = false;
   }
   async function scan(test) {
     reset();
     output.replaceChildren(line("正在检查目标环境…"));
     form.disabled = true;
     try {
-      const data = await post("preview", { source: pg ? "sqlite" : "postgres", admin_dsn: pg ? admin.value.trim() : "", [pg ? "dsn" : "filename"]: target.value.trim(), create: create.checked, switch: change.checked, test });
+      const data = await post("preview", { source: pg ? "sqlite" : "postgres", admin_dsn: pg ? admin.value.trim() : "", [pg ? "dsn" : "filename"]: pg ? target.value.trim() : target.value, create: create.checked, switch: change.checked, test });
       const dest = data.target;
       const actions = pg ? [dest.create && "创建数据库", dest.enable && "启用 vector 扩展（需相应权限）", "初始化表和索引"].filter(Boolean) :
         [dest.backup ? "保留旧文件备份，原路径安装新库" : "新建文件"];
@@ -116,10 +123,9 @@ function memoryTransferCard(ui, settings) {
       const job = info.job;
       const finished = running && !job.running;
       running = job.running;
-      if (pg === undefined || finished) build(info);
-      form.disabled = running || !info.ready;
-      const actions = settings.querySelector(".settings-actions");
-      if (actions) actions.querySelectorAll("button").forEach(btn => { btn.disabled = running; });
+      if (pg === undefined || finished || !info.ready || !info.backend) build(info);
+      form.disabled = running || pg === undefined;
+      settings.dispatchEvent(new CustomEvent("transfer-running", { detail: running }));
       if (job.started) showJob(job);
       past.hidden = !info.history.length;
       past.replaceChildren(el("summary", {}, ["本次运行的迁移记录"]), ...info.history.map(j =>

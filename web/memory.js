@@ -798,7 +798,7 @@ const Page = {
       // Restored from the old page: these markers are still written by the
       // backend-migration / kira-memory import paths.
       _backend_migration_done: { label: "后端数据迁移", kind: "migration" },
-      kira_memory_import_last_run: { label: "Kira 记忆数据迁入", kind: "kira_memory" },
+      kira_memory_import_last_run: { label: "KiraAI 记忆数据迁入", kind: "kira_memory" },
       kira_memory_host_import_last_run: { label: "Kira 宿主库迁入", kind: "kira_memory" },
     })[key];
   },
@@ -1895,7 +1895,7 @@ const Page = {
     });
 
     const card = this.el("div", { class: "card" }, [
-      this.el("h3", {}, [UI.paw(), "Kira 记忆数据迁入"]),
+      this.el("h3", {}, [UI.paw(), "KiraAI 记忆数据迁入"]),
       this.el("p", { class: "muted", style: "font-size:12px" }, [
         "把 KiraAI 的会话历史（chat_memory.json）、事实/洞察（TOML）与画像别名一次性迁入本插件；源数据只读，写入幂等可重复执行。",
       ]),
@@ -2079,6 +2079,15 @@ const Page = {
     const saveBtn = this.el("button", { class: "btn" }, [UI.svg("DocumentChecked"), "保存配置"]);
     const resetBtn = this.el("button", { class: "btn small ghost" }, ["表单还原默认值"]);
     el.appendChild(this.el("div", { class: "settings-actions" }, [saveBtn, resetBtn]));
+    let saving = false, transferring = false;
+    const updateActions = () => {
+      saveBtn.disabled = saving || transferring;
+      resetBtn.disabled = saving || transferring;
+    };
+    el.addEventListener("transfer-running", (event) => {
+      transferring = event.detail;
+      updateActions();
+    });
 
     const collect = () => {
       const out = {};
@@ -2123,7 +2132,9 @@ const Page = {
 
     saveBtn.addEventListener("click", async () => {
       try {
-        saveBtn.disabled = true;
+        if (saving || transferring) return;
+        saving = true;
+        updateActions();
         try {
           const values = collect();
           const submitted = Object.fromEntries(Object.keys(values).map(key => [key, readControl(controls[key])]));
@@ -2151,7 +2162,7 @@ const Page = {
               this.el("div", { class: "pre-box" }, [r.restart_required.join("\n")]),
             ]);
           }
-        } finally { saveBtn.disabled = false; }
+        } finally { saving = false; updateActions(); }
       } catch (e) { UI.toast("保存失败：" + e.message, "err"); }
     });
 

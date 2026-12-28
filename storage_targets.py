@@ -81,6 +81,24 @@ async def pg_preflight(conn):
     return sizes
 
 
+async def _check_vector_setup(conn):
+    """Check the default extension version without running DDL during preview."""
+    allowed = await conn.fetchval(
+        """
+        SELECT r.rolsuper OR NOT v.superuser OR v.trusted
+        FROM pg_catalog.pg_available_extensions a
+        JOIN pg_catalog.pg_available_extension_versions v
+          ON v.name=a.name AND v.version=a.default_version
+        JOIN pg_catalog.pg_roles r ON r.rolname=current_user
+        WHERE a.name='vector'
+        """
+    )
+    if allowed is None:
+        raise TransferError("服务器尚未安装 pgvector。")
+    if not allowed:
+        raise TransferError("初始化账号无权启用 vector 扩展，请提供管理员连接串或先在目标库启用扩展。")
+
+
 async def pg_check(dsn, allow_create, *, execute=False, admin_dsn=""):
     name = pg_address(dsn)
     user = unquote(urlsplit(dsn).username)
@@ -106,18 +124,24 @@ async def pg_check(dsn, allow_create, *, execute=False, admin_dsn=""):
     except asyncpg.InvalidCatalogNameError:
         if not allow_create:
             raise TransferError("目标库不存在，请启用自动建库或手动创建。") from None
-        admin = await connect(
-            "postgres" if name != "postgres" else "template1", privileged=True
-        )
+        maintenance = "postgres" if name != "postgres" else "template1"
+        if admin_dsn:
+            # The target does not exist yet. Authenticate the daily account
+            # against the maintenance DB before allowing any CREATE DATABASE.
+            try:
+                daily = await connect(maintenance)
+            except asyncpg.InsufficientPrivilegeError:
+                raise TransferError(
+                    "自动建库前需用日常账号连接维护库，请授予连接权限或手动建库。"
+                ) from None
+            await daily.close()
+        admin = await connect(maintenance, privileged=True)
         try:
             if not await admin.fetchval(
                 "SELECT rolcreatedb OR rolsuper FROM pg_roles WHERE rolname=current_user"
             ):
                 raise TransferError("账号无 CREATEDB 权限，请先创建目标库。")
-            if not await admin.fetchval(
-                "SELECT EXISTS(SELECT 1 FROM pg_available_extensions WHERE name='vector')"
-            ):
-                raise TransferError("服务器尚未安装 pgvector。")
+            await _check_vector_setup(admin)
             if not await admin.fetchval(
                 "SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=$1 AND rolcanlogin)",
                 user,
@@ -141,10 +165,8 @@ async def pg_check(dsn, allow_create, *, execute=False, admin_dsn=""):
             installed = await conn.fetchval(
                 "SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname='vector')"
             )
-            if not installed and not await conn.fetchval(
-                "SELECT EXISTS(SELECT 1 FROM pg_available_extensions WHERE name='vector')"
-            ):
-                raise TransferError("服务器尚未安装 pgvector。")
+            if not installed and not admin_dsn:
+                await _check_vector_setup(conn)
             if not await conn.fetchval(
                 "SELECT has_schema_privilege(current_schema(), 'CREATE')"
             ):
@@ -153,6 +175,7 @@ async def pg_check(dsn, allow_create, *, execute=False, admin_dsn=""):
             if not installed and admin_dsn:
                 setup = await connect(name, privileged=True)
                 try:
+                    await _check_vector_setup(setup)
                     if execute:
                         await setup.execute("CREATE EXTENSION IF NOT EXISTS vector")
                 finally:
@@ -170,6 +193,9 @@ async def pg_check(dsn, allow_create, *, execute=False, admin_dsn=""):
 def sqlite_path(root, configured, filename):
     path = Path(configured) if configured else root / "memory.sqlite3"
     if filename:
+        if any(c == ":" or ord(c) < 32 or 127 <= ord(c) <= 159 for c in filename):
+            raise TransferError("SQLite 文件名不能包含冒号或控制字符。")
+        filename = filename.strip()
         if (
             Path(filename).name != filename
             or filename.startswith(".")

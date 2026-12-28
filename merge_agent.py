@@ -442,7 +442,7 @@ class RelationAuditor:
             edge_id = item.get("id") if isinstance(item, dict) else None
             # Null out bools; normalize whole floats, null non-whole ones
             # (same as FactAdjudicator)
-            if isinstance(edge_id, bool) or isinstance(edge_id, float) and not edge_id.is_integer():
+            if isinstance(edge_id, bool) or (isinstance(edge_id, float) and not edge_id.is_integer()):
                 edge_id = None
             else:
                 try:
