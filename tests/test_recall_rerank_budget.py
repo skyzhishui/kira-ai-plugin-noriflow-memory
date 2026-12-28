@@ -35,9 +35,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _harness import load_module  # noqa: E402
-
 import httpx  # noqa: E402
+from _harness import load_module  # noqa: E402
 
 _circuit_breaker = load_module("circuit_breaker")
 _clients = load_module("clients")

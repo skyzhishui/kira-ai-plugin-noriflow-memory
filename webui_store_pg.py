@@ -130,21 +130,20 @@ async def fetch_users_data(backend, keyword: str, page: int, size: int) -> dict:
 
 async def delete_fact(backend, fact_id: int) -> dict:
     """Delete a raw fact and clean up the source_fact_ids references in the cluster table within the same transaction."""
-    async with _pool(backend).acquire() as conn:
-        async with conn.transaction():
-            row = await conn.fetchrow(
-                "DELETE FROM memory_persona_fact_raw WHERE id = $1 "
-                "RETURNING id, user_id, statement, extracted_flag",
-                fact_id,
-            )
-            if row is None:
-                raise HTTPException(status_code=404, detail="事实不存在")
-            await conn.execute(
-                "UPDATE memory_fact_cluster "
-                "SET source_fact_ids = array_remove(source_fact_ids, $1::bigint) "
-                "WHERE $1::bigint = ANY(source_fact_ids)",
-                fact_id,
-            )
+    async with _pool(backend).acquire() as conn, conn.transaction():
+        row = await conn.fetchrow(
+            "DELETE FROM memory_persona_fact_raw WHERE id = $1 "
+            "RETURNING id, user_id, statement, extracted_flag",
+            fact_id,
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="事实不存在")
+        await conn.execute(
+            "UPDATE memory_fact_cluster "
+            "SET source_fact_ids = array_remove(source_fact_ids, $1::bigint) "
+            "WHERE $1::bigint = ANY(source_fact_ids)",
+            fact_id,
+        )
     return dict(row)
 
 

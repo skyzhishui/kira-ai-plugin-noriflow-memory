@@ -33,10 +33,10 @@ import tempfile
 import types
 import unittest
 import unittest.mock
-from typing import Literal, Optional, get_args, get_origin
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Literal, Optional, get_args, get_origin
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1862,8 +1862,8 @@ class TestMergeAgentCycle(unittest.TestCase):
         # mismatches the retain path (naive local dates) for UTC+8
         # 00:00-07:59, double-inserting/double-scoring the same
         # statement
-        from zoneinfo import ZoneInfo
         import hashlib as _hashlib
+        from zoneinfo import ZoneInfo
         db_mod = sys.modules["noriflow_memory_pkg.db"]
         db = FakeDB()
         agent = self._agent(

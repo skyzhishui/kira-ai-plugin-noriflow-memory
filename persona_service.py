@@ -25,11 +25,10 @@ Design (essential difference from hindsight):
 
 from __future__ import annotations
 
-from core.logging_manager import get_logger
-
-from datetime import datetime, timezone
 import time
-from typing import Optional
+from datetime import datetime, timezone
+
+from core.logging_manager import get_logger
 
 from .config import LocalMemoryConfig
 from .contracts import PersonaCandidate, PersonProfile
@@ -150,7 +149,7 @@ class LocalPersonaService:
         user_id: str,
         display_name: str,
         nickname: str = "",
-    ) -> Optional[str]:
+    ) -> str | None:
         """The local backend has no persona entity to create: the table is the persona, returns None (base-class semantics adaptation).
 
         Args:
@@ -189,7 +188,7 @@ class LocalPersonaService:
 
     async def get_profile(
         self, user_id: str, session_id: str = "", platform: str = ""
-    ) -> Optional[PersonProfile]:
+    ) -> PersonProfile | None:
         """Fetch the user persona (assembled from table content, then parsed into PersonProfile).
 
         Args:
@@ -533,7 +532,7 @@ class LocalPersonaService:
         section_map = {title: field for _, title, field in _SECTION_ORDER}
         section_map[_UNCERTAIN_TITLE] = "unverified_notes"
 
-        current_section: Optional[str] = None
+        current_section: str | None = None
         for line in markdown.splitlines():
             stripped = line.strip()
             if stripped.startswith("## "):

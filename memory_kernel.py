@@ -44,16 +44,17 @@ no burned LLM budget).
 
 from __future__ import annotations
 
-from core.logging_manager import get_logger
-
 import asyncio
 import hashlib
 import math
 import time
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Awaitable, Callable, Optional, TypeVar
+from typing import TypeVar
+
+from core.logging_manager import get_logger
 
 from . import time_labels
 from .alias_store import (
@@ -215,7 +216,7 @@ class _EntityDirectory:
                            # storms from duplicate names / common-word
                            # nicknames)
 
-    def __init__(self, source: Optional[Callable[[str], Awaitable[list[tuple[str, str, str]]]]]):
+    def __init__(self, source: Callable[[str], Awaitable[list[tuple[str, str, str]]]] | None):
         self._source = source
         self._cache: OrderedDict[str, tuple[float, dict[str, dict[tuple[str, str], str]]]] = OrderedDict()
 
@@ -294,13 +295,13 @@ class LocalMemoryKernel:
         circuit_breaker: MemoryDBCircuitBreaker,
         config: LocalMemoryConfig,
         bot_id: str,
-        encoder: Optional[MemoryEncoder] = None,
+        encoder: MemoryEncoder | None = None,
         bot_nickname: str = "",
         rerank_client: KiraRerankClient | None = None,
         history_window_provider: Callable[[], int] | None = None,
         host_tz_provider: Callable[[], object] | None = None,
         recall_log: RecallLogWriter | None = None,
-        directory_source: Optional[Callable[[str], Awaitable[list[tuple[str, str, str]]]]] = None,
+        directory_source: Callable[[str], Awaitable[list[tuple[str, str, str]]]] | None = None,
     ) -> None:
         """Initialize the memory kernel.
 
@@ -428,9 +429,9 @@ class LocalMemoryKernel:
         platform: str = "",
         group_id: str = "",
         kind: str = "chat_summary",
-        timestamp: Optional[datetime] = None,
+        timestamp: datetime | None = None,
         bot_id: str = "",
-        participant_user_ids: Optional[list[tuple[str, str]]] = None,
+        participant_user_ids: list[tuple[str, str]] | None = None,
         summarized: bool = True,
         apply_write_dedup: bool = False,
     ) -> str:
@@ -577,9 +578,9 @@ class LocalMemoryKernel:
         user_id: str = "",
         platform: str = "",
         group_id: str = "",
-        timestamp: Optional[datetime] = None,
+        timestamp: datetime | None = None,
         bot_id: str = "",
-        participant_user_ids: Optional[list[tuple[str, str]]] = None,
+        participant_user_ids: list[tuple[str, str]] | None = None,
     ) -> list[str]:
         """Ingest raw conversation text (on-endpoint dual-channel write after
         encoding).
@@ -789,8 +790,8 @@ class LocalMemoryKernel:
         group_id: str,
         user_id: str,
         display_name: str = "",
-        replaces_cluster_id: Optional[int] = None,
-        occurred_at: Optional[datetime] = None,
+        replaces_cluster_id: int | None = None,
+        occurred_at: datetime | None = None,
     ) -> dict:
         """Active fact write (the deterministic direct-cluster path of the
         memory_write tool).
@@ -865,7 +866,7 @@ class LocalMemoryKernel:
         async def _write(doc_id: str) -> dict:
             """Land a raw row under the given idempotent key and run
             cluster/replace, returning the merge summary."""
-            row_id: Optional[int] = None
+            row_id: int | None = None
 
             async def _insert() -> None:
                 nonlocal row_id
@@ -944,7 +945,7 @@ class LocalMemoryKernel:
         platform: str,
         session_id: str,
         group_id: str,
-        timestamp: Optional[datetime],
+        timestamp: datetime | None,
     ) -> list[str]:
         """Batch-write encoded facts into memory_persona_fact_raw.
 
@@ -1062,7 +1063,7 @@ class LocalMemoryKernel:
         relations: list[EncodedRelation],
         platform: str,
         session_id: str,
-        timestamp: Optional[datetime],
+        timestamp: datetime | None,
         bot_user_id: str = "",
     ) -> list[str]:
         """Write encoded relation triples into memory_entity_edge with zero LLM
@@ -1161,12 +1162,12 @@ class LocalMemoryKernel:
         platform: str = "",
         bot_id: str = "",
         cross_session: bool = False,
-        exclude_kinds: Optional[list[str]] = None,
+        exclude_kinds: list[str] | None = None,
         scope: str = "session",
-        user_ids: Optional[list[str]] = None,
+        user_ids: list[str] | None = None,
         per_user: bool = False,
-        entity_user_keys: Optional[list[str]] = None,
-        entity_user_ids: Optional[list[str]] = None,
+        entity_user_keys: list[str] | None = None,
+        entity_user_ids: list[str] | None = None,
         turn_id: str = "",
         session_type: str = "",
         memo_platform: str = "",
@@ -1874,7 +1875,7 @@ class LocalMemoryKernel:
 
     def make_recall_hints(
         self,
-        entity_user_keys: Optional[list[str]] = None,
+        entity_user_keys: list[str] | None = None,
         match_text: str = "",
         bot_addressed: bool = False,
         bot_user_id: str = "",
@@ -1929,9 +1930,9 @@ class LocalMemoryKernel:
         cross_session: bool = False,
         exclude_person_facts: bool = False,
         scope: str = "session",
-        user_ids: Optional[list[str]] = None,
+        user_ids: list[str] | None = None,
         per_user: bool = False,
-        hints: Optional[RecallHints] = None,
+        hints: RecallHints | None = None,
         turn_id: str = "",
         session_type: str = "",
     ) -> str:
@@ -1979,9 +1980,9 @@ class LocalMemoryKernel:
         cross_session: bool = False,
         exclude_person_facts: bool = False,
         scope: str = "session",
-        user_ids: Optional[list[str]] = None,
+        user_ids: list[str] | None = None,
         per_user: bool = False,
-        hints: Optional[RecallHints] = None,
+        hints: RecallHints | None = None,
         turn_id: str = "",
         session_type: str = "",
     ) -> str:
@@ -2366,7 +2367,7 @@ class LocalMemoryKernel:
         )
         return section_text
 
-    def _edge_time_qualifier(self, ts: Optional[datetime]) -> str:
+    def _edge_time_qualifier(self, ts: datetime | None) -> str:
         """Edge time qualifier: "as of {month}/{day}" (last_seen in local
         timezone).
 
@@ -3106,7 +3107,7 @@ class LocalMemoryKernel:
         bucket sharing / candidate pool saturation /
         scope semantics tightening).
         """
-        quota = {u: top_k for u in uids}
+        quota = dict.fromkeys(uids, top_k)
         shared_left = top_k
         kept: list[dict] = []
         for row in rows:
@@ -3379,7 +3380,7 @@ class LocalMemoryKernel:
         kind: str,
         platform: str,
         user_id: str,
-        participant_user_ids: Optional[list[tuple[str, str]]],
+        participant_user_ids: list[tuple[str, str]] | None,
     ) -> list[str]:
         """Build the participants composite-key list ("platform:uid", deduped and
         order-preserving).
@@ -3468,7 +3469,7 @@ class LocalMemoryKernel:
         *,
         scope_session_id: str = "",
         scope_user_id: str = "",
-    ) -> Optional[bool]:
+    ) -> bool | None:
         """Delete a summary memory by idempotent key (the kernel entry of the
         memory_remove maintenance tool).
 

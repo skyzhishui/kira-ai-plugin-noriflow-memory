@@ -50,17 +50,16 @@ from ..entity_edge import (
 )
 from ._sqlite_pool import _SingleConnPool
 from .base import (
+    _MIGRATION_NAME_RE,
     CHAT_SUMMARY_TABLE,
     FACT_CLUSTER_TABLE,
-    FACT_RAW_TABLE,
-    MemoryBackend,
     PROFILE_DELETE_BY_CLUSTER_SQL,
     PROFILE_UPSERT_SQL,
-    _MIGRATION_NAME_RE,
-    _Params,
+    MemoryBackend,
     _dedupe_keep_time,
     _ensure_tz,
     _like_contains_pattern,
+    _Params,
     _rrf_fuse,
     build_search_text,
     parse_vector,
@@ -491,10 +490,9 @@ class SQLiteMemoryDatabase(MemoryBackend):
         written = _now_ts()
         search_text = build_search_text(content)
         blob = _pack_vector(embedding, self._embedding_dims)
-        async with self.pool.acquire() as conn:
-            async with conn.transaction():
-                row = await conn.fetchrow(
-                    """
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                """
                     INSERT INTO memory_chat_summary
                         (document_id, kind, platform, session_id, group_id,
                          user_id, participants, content, occurred_at,
@@ -504,16 +502,16 @@ class SQLiteMemoryDatabase(MemoryBackend):
                     ON CONFLICT (document_id) DO NOTHING
                     RETURNING id
                     """,
-                    document_id, kind, platform, session_id, group_id,
-                    user_id, _json_list(participants), content, occurred,
-                    written, blob, 1 if summarized else 0, search_text,
+                document_id, kind, platform, session_id, group_id,
+                user_id, _json_list(participants), content, occurred,
+                written, blob, 1 if summarized else 0, search_text,
+            )
+            if row is not None and search_text:
+                await conn.execute(
+                    "INSERT INTO memory_chat_summary_fts (summary_id, text)"
+                    " VALUES ($1, $2)",
+                    row["id"], search_text,
                 )
-                if row is not None and search_text:
-                    await conn.execute(
-                        "INSERT INTO memory_chat_summary_fts (summary_id, text)"
-                        " VALUES ($1, $2)",
-                        row["id"], search_text,
-                    )
 
     async def insert_persona_fact_raw(
         self,
@@ -1076,27 +1074,26 @@ class SQLiteMemoryDatabase(MemoryBackend):
         + FTS5 shadow sync)."""
         search_text = build_search_text(content)
         blob = _pack_vector(embedding, self._embedding_dims)
-        async with self.pool.acquire() as conn:
-            async with conn.transaction():
-                await conn.execute(
-                    """
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                """
                     UPDATE memory_chat_summary
                     SET content = $2, embedding = $3, summarized = 1,
                         search_text = $4
                     WHERE id = $1
                     """,
-                    row_id, content, blob, search_text,
-                )
+                row_id, content, blob, search_text,
+            )
+            await conn.execute(
+                "DELETE FROM memory_chat_summary_fts WHERE summary_id = $1",
+                row_id,
+            )
+            if search_text:
                 await conn.execute(
-                    "DELETE FROM memory_chat_summary_fts WHERE summary_id = $1",
-                    row_id,
+                    "INSERT INTO memory_chat_summary_fts"
+                    " (summary_id, text) VALUES ($1, $2)",
+                    row_id, search_text,
                 )
-                if search_text:
-                    await conn.execute(
-                        "INSERT INTO memory_chat_summary_fts"
-                        " (summary_id, text) VALUES ($1, $2)",
-                        row_id, search_text,
-                    )
 
     async def fetch_missing_search_text(self, limit: int) -> list[tuple[int, str]]:
         """Scan summary rows with search_text IS NULL (legacy backfill
@@ -1112,23 +1109,22 @@ class SQLiteMemoryDatabase(MemoryBackend):
     async def update_search_text(self, row_id: int, search_text: str) -> None:
         """Backfill one row's search_text (tokenization pass; FTS5 shadow
         sync)."""
-        async with self.pool.acquire() as conn:
-            async with conn.transaction():
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                f"UPDATE {CHAT_SUMMARY_TABLE} SET search_text = $2 "  # noqa: S608
+                "WHERE id = $1",
+                row_id, search_text,
+            )
+            await conn.execute(
+                "DELETE FROM memory_chat_summary_fts WHERE summary_id = $1",
+                row_id,
+            )
+            if search_text:
                 await conn.execute(
-                    f"UPDATE {CHAT_SUMMARY_TABLE} SET search_text = $2 "  # noqa: S608
-                    "WHERE id = $1",
+                    "INSERT INTO memory_chat_summary_fts"
+                    " (summary_id, text) VALUES ($1, $2)",
                     row_id, search_text,
                 )
-                await conn.execute(
-                    "DELETE FROM memory_chat_summary_fts WHERE summary_id = $1",
-                    row_id,
-                )
-                if search_text:
-                    await conn.execute(
-                        "INSERT INTO memory_chat_summary_fts"
-                        " (summary_id, text) VALUES ($1, $2)",
-                        row_id, search_text,
-                    )
 
     async def fetch_recent_rollout_summaries(
         self, *, session_id: str, skip_batches: int, limit: int, platform: str = ""
@@ -1319,76 +1315,75 @@ class SQLiteMemoryDatabase(MemoryBackend):
             if occurred_at is not None
             else None
         )
-        async with self.pool.acquire() as conn:
-            async with conn.transaction():
-                flagged = await conn.execute(
-                    "UPDATE memory_persona_fact_raw SET extracted_flag = 1 "
-                    "WHERE id = $1 AND extracted_flag = 0",
-                    fact_id,
-                )
-                if not flagged.endswith(" 1"):
-                    # Optimistic lock: a concurrent consumer already took
-                    # this fact — this transaction writes nothing
-                    return {"action": "skipped"}
+        async with self.pool.acquire() as conn, conn.transaction():
+            flagged = await conn.execute(
+                "UPDATE memory_persona_fact_raw SET extracted_flag = 1 "
+                "WHERE id = $1 AND extracted_flag = 0",
+                fact_id,
+            )
+            if not flagged.endswith(" 1"):
+                # Optimistic lock: a concurrent consumer already took
+                # this fact — this transaction writes nothing
+                return {"action": "skipped"}
 
-                if contradict_cluster_ids:
-                    ids = [int(i) for i in contradict_cluster_ids if int(i) > 0]
-                    if ids:
-                        phs = ", ".join(f"${i + 2}" for i in range(len(ids)))
-                        await conn.execute(
-                            "UPDATE memory_fact_cluster SET contradicted_at = $1 "
-                            f"WHERE id IN ({phs})",
-                            now,
-                            *ids,
-                        )
+            if contradict_cluster_ids:
+                ids = [int(i) for i in contradict_cluster_ids if int(i) > 0]
+                if ids:
+                    phs = ", ".join(f"${i + 2}" for i in range(len(ids)))
+                    await conn.execute(
+                        "UPDATE memory_fact_cluster SET contradicted_at = $1 "
+                        f"WHERE id IN ({phs})",
+                        now,
+                        *ids,
+                    )
 
-                if action == "merge":
-                    row = await conn.fetchrow(
-                        f"""
+            if action == "merge":
+                row = await conn.fetchrow(
+                    f"""
                         SELECT id, score, evidence_count, evidence_keys,
                                status, demoted_at, contradicted_at, category,
                                last_evidence_at, occurred_at
                         FROM {FACT_CLUSTER_TABLE} WHERE id = $1
                         """,  # noqa: S608
-                        cluster_id,
+                    cluster_id,
+                )
+                if row is None:
+                    raise RuntimeError(
+                        f"入簇目标簇不存在: cluster_id={cluster_id}"
                     )
-                    if row is None:
-                        raise RuntimeError(
-                            f"入簇目标簇不存在: cluster_id={cluster_id}"
-                        )
-                    # In-transaction read-modify-write (BEGIN IMMEDIATE
-                    # serializes writers, no race window, plan §5.2); time
-                    # columns stay TEXT (fixed ISO format, lexicographic =
-                    # chronological)
-                    keys = _json_array_of(row["evidence_keys"])
-                    dup = evidence_key in keys
-                    score = float(row["score"])
-                    count = int(row["evidence_count"])
-                    status = row["status"]
-                    demoted_at = row["demoted_at"]
-                    contradicted_at = row["contradicted_at"]
-                    if not dup:
-                        score = min(float(score_cap), score + float(start_score))
-                        count += 1
-                        keys = keys + [evidence_key]
-                        if status in ("pending_uncertain", "dead"):
-                            status = "active"
-                        demoted_at = None
-                        contradicted_at = None
-                    last_evidence = row["last_evidence_at"] or row["occurred_at"]
-                    if occurred_ts is not None and (
-                        last_evidence is None or occurred_ts > last_evidence
-                    ):
-                        last_evidence = occurred_ts
-                    occurred = row["occurred_at"]
-                    if (
-                        row["category"] == "recent"
-                        and occurred_ts is not None
-                        and (occurred is None or occurred_ts > occurred)
-                    ):
-                        occurred = occurred_ts
-                    await conn.execute(
-                        f"""
+                # In-transaction read-modify-write (BEGIN IMMEDIATE
+                # serializes writers, no race window, plan §5.2); time
+                # columns stay TEXT (fixed ISO format, lexicographic =
+                # chronological)
+                keys = _json_array_of(row["evidence_keys"])
+                dup = evidence_key in keys
+                score = float(row["score"])
+                count = int(row["evidence_count"])
+                status = row["status"]
+                demoted_at = row["demoted_at"]
+                contradicted_at = row["contradicted_at"]
+                if not dup:
+                    score = min(float(score_cap), score + float(start_score))
+                    count += 1
+                    keys = keys + [evidence_key]
+                    if status in ("pending_uncertain", "dead"):
+                        status = "active"
+                    demoted_at = None
+                    contradicted_at = None
+                last_evidence = row["last_evidence_at"] or row["occurred_at"]
+                if occurred_ts is not None and (
+                    last_evidence is None or occurred_ts > last_evidence
+                ):
+                    last_evidence = occurred_ts
+                occurred = row["occurred_at"]
+                if (
+                    row["category"] == "recent"
+                    and occurred_ts is not None
+                    and (occurred is None or occurred_ts > occurred)
+                ):
+                    occurred = occurred_ts
+                await conn.execute(
+                    f"""
                         UPDATE {FACT_CLUSTER_TABLE} SET
                             score = $2, evidence_count = $3,
                             evidence_keys = $4, status = $5,
@@ -1397,55 +1392,55 @@ class SQLiteMemoryDatabase(MemoryBackend):
                             updated_at = $10
                         WHERE id = $1
                         """,  # noqa: S608
-                        cluster_id, score, count, _json_list(keys), status,
-                        demoted_at, contradicted_at, last_evidence, occurred,
-                        now,
-                    )
-                    # Profile-row sync: for already-profiled clusters the
-                    # score copy follows the cluster score (pure replays
-                    # with an unchanged score leave updated_at alone; score
-                    # is NOT NULL so <> is synonymous with the PG version's
-                    # IS DISTINCT FROM)
-                    await conn.execute(
-                        "UPDATE memory_user_profile SET score = $2, "
-                        "updated_at = CASE WHEN score <> $2 THEN $3 "
-                        "ELSE updated_at END WHERE cluster_id = $1",
-                        cluster_id, score, now,
-                    )
-                    return {"action": "merge", "cluster_id": cluster_id,
-                            "score": score, "status": status}
+                    cluster_id, score, count, _json_list(keys), status,
+                    demoted_at, contradicted_at, last_evidence, occurred,
+                    now,
+                )
+                # Profile-row sync: for already-profiled clusters the
+                # score copy follows the cluster score (pure replays
+                # with an unchanged score leave updated_at alone; score
+                # is NOT NULL so <> is synonymous with the PG version's
+                # IS DISTINCT FROM)
+                await conn.execute(
+                    "UPDATE memory_user_profile SET score = $2, "
+                    "updated_at = CASE WHEN score <> $2 THEN $3 "
+                    "ELSE updated_at END WHERE cluster_id = $1",
+                    cluster_id, score, now,
+                )
+                return {"action": "merge", "cluster_id": cluster_id,
+                        "score": score, "status": status}
 
-                raw = await conn.fetchrow(
-                    f"""
+            raw = await conn.fetchrow(
+                """
                     SELECT platform, user_id, category, statement,
                            evidence_key, occurred_at, related_user_ids,
                            embedding
                     FROM memory_persona_fact_raw WHERE id = $1
                     """,  # noqa: S608
-                    fact_id,
-                )
-                if raw is None:
-                    raise RuntimeError(f"建簇来源事实不存在: fact_id={fact_id}")
+                fact_id,
+            )
+            if raw is None:
+                raise RuntimeError(f"建簇来源事实不存在: fact_id={fact_id}")
 
-                if action == "create":
-                    # Dimension thresholds (recent/naming have their own lower
-                    # values, others use the generic one) -- a start score that
-                    # already meets it promotes at cluster creation (see the
-                    # profile row write after the INSERT)
-                    create_threshold = (
-                        float(recent_promote_threshold)
-                        if raw["category"] == "recent"
-                        else float(naming_promote_threshold)
-                        if raw["category"] == "naming"
-                        else float(promote_threshold)
-                    )
-                    create_status = (
-                        "profiled"
-                        if float(start_score) >= create_threshold
-                        else "active"
-                    )
-                    row = await conn.fetchrow(
-                        f"""
+            if action == "create":
+                # Dimension thresholds (recent/naming have their own lower
+                # values, others use the generic one) -- a start score that
+                # already meets it promotes at cluster creation (see the
+                # profile row write after the INSERT)
+                create_threshold = (
+                    float(recent_promote_threshold)
+                    if raw["category"] == "recent"
+                    else float(naming_promote_threshold)
+                    if raw["category"] == "naming"
+                    else float(promote_threshold)
+                )
+                create_status = (
+                    "profiled"
+                    if float(start_score) >= create_threshold
+                    else "active"
+                )
+                row = await conn.fetchrow(
+                    f"""
                         INSERT INTO {FACT_CLUSTER_TABLE}
                             (platform, user_id, category, canonical_statement,
                              score, status, evidence_count, evidence_keys,
@@ -1456,60 +1451,60 @@ class SQLiteMemoryDatabase(MemoryBackend):
                                 $9, $9, $10, $11, $12, $12)
                         RETURNING id
                         """,  # noqa: S608
+                    raw["platform"], raw["user_id"], raw["category"],
+                    raw["statement"], float(start_score), create_status,
+                    _json_list([raw["evidence_key"]]),
+                    _json_list([int(fact_id)]),
+                    raw["occurred_at"], raw["related_user_ids"],
+                    raw["embedding"], now,
+                )
+                if create_status == "profiled":
+                    # Immediate promote on cluster creation (PG parity,
+                    # nori 96214f4): a start score already meeting the
+                    # dimension threshold (single explicit naming
+                    # statement) promotes at creation with the profile
+                    # row written in the same transaction, no promotion
+                    # pass needed (avoids the same-cycle decay timing
+                    # window); below-threshold creation is unchanged
+                    # (active)
+                    await conn.execute(
+                        PROFILE_UPSERT_SQL.format(
+                            source="VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                            updated_at="$8",
+                        ),
                         raw["platform"], raw["user_id"], raw["category"],
-                        raw["statement"], float(start_score), create_status,
-                        _json_list([raw["evidence_key"]]),
-                        _json_list([int(fact_id)]),
-                        raw["occurred_at"], raw["related_user_ids"],
-                        raw["embedding"], now,
+                        int(row["id"]), raw["statement"],
+                        float(start_score),
+                        raw["related_user_ids"] or "[]", now,
                     )
-                    if create_status == "profiled":
-                        # Immediate promote on cluster creation (PG parity,
-                        # nori 96214f4): a start score already meeting the
-                        # dimension threshold (single explicit naming
-                        # statement) promotes at creation with the profile
-                        # row written in the same transaction, no promotion
-                        # pass needed (avoids the same-cycle decay timing
-                        # window); below-threshold creation is unchanged
-                        # (active)
-                        await conn.execute(
-                            PROFILE_UPSERT_SQL.format(
-                                source="VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                                updated_at="$8",
-                            ),
-                            raw["platform"], raw["user_id"], raw["category"],
-                            int(row["id"]), raw["statement"],
-                            float(start_score),
-                            raw["related_user_ids"] or "[]", now,
-                        )
-                    return {"action": "create", "cluster_id": int(row["id"]),
-                            "score": float(start_score), "status": create_status}
+                return {"action": "create", "cluster_id": int(row["id"]),
+                        "score": float(start_score), "status": create_status}
 
-                # action == "replace": the new cluster inherits the old
-                # cluster's score and the old one demotes to replaced
-                old = await conn.fetchrow(
-                    f"SELECT score, status FROM {FACT_CLUSTER_TABLE} "  # noqa: S608
-                    "WHERE id = $1",
-                    cluster_id,
+            # action == "replace": the new cluster inherits the old
+            # cluster's score and the old one demotes to replaced
+            old = await conn.fetchrow(
+                f"SELECT score, status FROM {FACT_CLUSTER_TABLE} "  # noqa: S608
+                "WHERE id = $1",
+                cluster_id,
+            )
+            if old is None or old["status"] == "replaced":
+                raise RuntimeError(
+                    f"替代目标簇已不存在或已 replaced: cluster_id={cluster_id}"
                 )
-                if old is None or old["status"] == "replaced":
-                    raise RuntimeError(
-                        f"替代目标簇已不存在或已 replaced: cluster_id={cluster_id}"
-                    )
-                new_score = min(
-                    float(score_cap),
-                    max(float(start_score), float(old["score"])),
-                )
-                threshold = (
-                    float(recent_promote_threshold)
-                    if raw["category"] == "recent"
-                    else float(naming_promote_threshold)
-                    if raw["category"] == "naming"
-                    else float(promote_threshold)
-                )
-                new_status = "profiled" if new_score >= threshold else "active"
-                row = await conn.fetchrow(
-                    f"""
+            new_score = min(
+                float(score_cap),
+                max(float(start_score), float(old["score"])),
+            )
+            threshold = (
+                float(recent_promote_threshold)
+                if raw["category"] == "recent"
+                else float(naming_promote_threshold)
+                if raw["category"] == "naming"
+                else float(promote_threshold)
+            )
+            new_status = "profiled" if new_score >= threshold else "active"
+            row = await conn.fetchrow(
+                f"""
                     INSERT INTO {FACT_CLUSTER_TABLE}
                         (platform, user_id, category, canonical_statement,
                          score, status, evidence_count, evidence_keys,
@@ -1519,50 +1514,50 @@ class SQLiteMemoryDatabase(MemoryBackend):
                             $11, $12, $12)
                     RETURNING id
                     """,  # noqa: S608
-                    raw["platform"], raw["user_id"], raw["category"],
-                    raw["statement"], new_score, new_status,
-                    _json_list([raw["evidence_key"]]),
-                    _json_list([int(fact_id)]),
-                    raw["occurred_at"], raw["related_user_ids"],
-                    raw["embedding"], now,
+                raw["platform"], raw["user_id"], raw["category"],
+                raw["statement"], new_score, new_status,
+                _json_list([raw["evidence_key"]]),
+                _json_list([int(fact_id)]),
+                raw["occurred_at"], raw["related_user_ids"],
+                raw["embedding"], now,
+            )
+            new_id = int(row["id"])
+            demoted = await conn.execute(
+                f"UPDATE {FACT_CLUSTER_TABLE} SET status = 'replaced', "  # noqa: S608
+                "score = score * 0.5, replaced_by = $2, updated_at = $3 "
+                "WHERE id = $1 AND status <> 'replaced'",
+                cluster_id, new_id, now,
+            )
+            if not demoted.endswith(" 1"):
+                # Concurrent writer already tombstoned the cluster: fail
+                # loud to keep the successor chain consistent (same
+                # semantics as the PG version).
+                raise RuntimeError(
+                    f"替代目标簇已不存在或已 replaced: cluster_id={cluster_id}"
                 )
-                new_id = int(row["id"])
-                demoted = await conn.execute(
-                    f"UPDATE {FACT_CLUSTER_TABLE} SET status = 'replaced', "  # noqa: S608
-                    "score = score * 0.5, replaced_by = $2, updated_at = $3 "
-                    "WHERE id = $1 AND status <> 'replaced'",
-                    cluster_id, new_id, now,
-                )
-                if not demoted.endswith(" 1"):
-                    # Concurrent writer already tombstoned the cluster: fail
-                    # loud to keep the successor chain consistent (same
-                    # semantics as the PG version).
-                    raise RuntimeError(
-                        f"替代目标簇已不存在或已 replaced: cluster_id={cluster_id}"
-                    )
-                # Relation propagation (P2-10): corrected clusters must not
-                # keep their backfill-only relation edges alive.
-                await self.supersede_backfill_edges_of(conn, [cluster_id])
-                # Atomic profile-entry switch: delete the old row; insert a
-                # new row if the new cluster meets the profile threshold
+            # Relation propagation (P2-10): corrected clusters must not
+            # keep their backfill-only relation edges alive.
+            await self.supersede_backfill_edges_of(conn, [cluster_id])
+            # Atomic profile-entry switch: delete the old row; insert a
+            # new row if the new cluster meets the profile threshold
+            await conn.execute(
+                PROFILE_DELETE_BY_CLUSTER_SQL,
+                cluster_id,
+            )
+            if new_status == "profiled":
                 await conn.execute(
-                    PROFILE_DELETE_BY_CLUSTER_SQL,
-                    cluster_id,
+                    PROFILE_UPSERT_SQL.format(
+                        source="VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                        updated_at="$8",
+                    ),
+                    raw["platform"], raw["user_id"], raw["category"],
+                    new_id, raw["statement"], new_score,
+                    raw["related_user_ids"], now,
                 )
-                if new_status == "profiled":
-                    await conn.execute(
-                        PROFILE_UPSERT_SQL.format(
-                            source="VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                            updated_at="$8",
-                        ),
-                        raw["platform"], raw["user_id"], raw["category"],
-                        new_id, raw["statement"], new_score,
-                        raw["related_user_ids"], now,
-                    )
-                return {"action": "replace", "cluster_id": new_id,
-                        "score": new_score, "status": new_status,
-                        "replaced_cluster_id": cluster_id,
-                        "replaced_score": float(old["score"]) * 0.5}
+            return {"action": "replace", "cluster_id": new_id,
+                    "score": new_score, "status": new_status,
+                    "replaced_cluster_id": cluster_id,
+                    "replaced_score": float(old["score"]) * 0.5}
 
     async def decay_pass(
         self,
@@ -1586,60 +1581,59 @@ class SQLiteMemoryDatabase(MemoryBackend):
         COALESCE(last_evidence_at, occurred_at), same as PG.
         """
         now = _now_ts()
-        async with self.pool.acquire() as conn:
-            async with conn.transaction():
-                gate = ""
-                anchor_gate = ""
-                if activity_since is not None:
-                    cutoff = sqlite_format_ts(_ensure_tz(activity_since))
-                    rows = await conn.fetch(
-                        "SELECT platform, user_id, participants FROM "
-                        f"{CHAT_SUMMARY_TABLE} "  # noqa: S608
-                        "WHERE kind <> 'bot_self' AND occurred_at > $1",
-                        cutoff,
+        async with self.pool.acquire() as conn, conn.transaction():
+            gate = ""
+            anchor_gate = ""
+            if activity_since is not None:
+                cutoff = sqlite_format_ts(_ensure_tz(activity_since))
+                rows = await conn.fetch(
+                    "SELECT platform, user_id, participants FROM "
+                    f"{CHAT_SUMMARY_TABLE} "  # noqa: S608
+                    "WHERE kind <> 'bot_self' AND occurred_at > $1",
+                    cutoff,
+                )
+                pairs: set[tuple[str, str]] = set()
+                for r in rows:
+                    if r["user_id"]:
+                        pairs.add((r["platform"], r["user_id"]))
+                    # participants is a raw JSON TEXT column here (rows
+                    # bypass _decode_rows); parse before iterating —
+                    # iterating the string directly yields characters
+                    for key in _json_array_of(r["participants"]):
+                        parts = str(key).split(":")
+                        if len(parts) >= 2 and parts[1]:
+                            pairs.add((parts[0], parts[1]))
+                pairs = {
+                    (p or "", u or "") for p, u in pairs if u
+                }
+                await conn.execute(
+                    "DROP TABLE IF EXISTS temp._decay_active_pairs"
+                )
+                await conn.execute(
+                    "CREATE TEMP TABLE _decay_active_pairs "
+                    "(platform TEXT, user_id TEXT)"
+                )
+                if pairs:
+                    await conn.executemany(
+                        "INSERT INTO temp._decay_active_pairs "
+                        "VALUES ($1, $2)",
+                        sorted(pairs),
                     )
-                    pairs: set[tuple[str, str]] = set()
-                    for r in rows:
-                        if r["user_id"]:
-                            pairs.add((r["platform"], r["user_id"]))
-                        # participants is a raw JSON TEXT column here (rows
-                        # bypass _decode_rows); parse before iterating —
-                        # iterating the string directly yields characters
-                        for key in _json_array_of(r["participants"]):
-                            parts = str(key).split(":")
-                            if len(parts) >= 2 and parts[1]:
-                                pairs.add((parts[0], parts[1]))
-                    pairs = {
-                        (p or "", u or "") for p, u in pairs if u
-                    }
-                    await conn.execute(
-                        "DROP TABLE IF EXISTS temp._decay_active_pairs"
-                    )
-                    await conn.execute(
-                        "CREATE TEMP TABLE _decay_active_pairs "
-                        "(platform TEXT, user_id TEXT)"
-                    )
-                    if pairs:
-                        await conn.executemany(
-                            "INSERT INTO temp._decay_active_pairs "
-                            "VALUES ($1, $2)",
-                            sorted(pairs),
-                        )
-                    gate = (
-                        " AND EXISTS (SELECT 1 FROM temp._decay_active_pairs a "
-                        "WHERE a.platform = memory_fact_cluster.platform "
-                        "AND a.user_id = memory_fact_cluster.user_id)"
-                    )
-                if anchor_profile_size > 0:
-                    await conn.execute(
-                        "DROP TABLE IF EXISTS temp._decay_anchors"
-                    )
-                    await conn.execute(
-                        "CREATE TEMP TABLE _decay_anchors "
-                        "(platform TEXT, user_id TEXT, cluster_id INTEGER)"
-                    )
-                    anchor_rows = await conn.fetch(
-                        """
+                gate = (
+                    " AND EXISTS (SELECT 1 FROM temp._decay_active_pairs a "
+                    "WHERE a.platform = memory_fact_cluster.platform "
+                    "AND a.user_id = memory_fact_cluster.user_id)"
+                )
+            if anchor_profile_size > 0:
+                await conn.execute(
+                    "DROP TABLE IF EXISTS temp._decay_anchors"
+                )
+                await conn.execute(
+                    "CREATE TEMP TABLE _decay_anchors "
+                    "(platform TEXT, user_id TEXT, cluster_id INTEGER)"
+                )
+                anchor_rows = await conn.fetch(
+                    """
                         SELECT platform, user_id, cluster_id FROM (
                             SELECT p.platform, p.user_id, p.cluster_id,
                                    row_number() OVER (
@@ -1654,139 +1648,139 @@ class SQLiteMemoryDatabase(MemoryBackend):
                               AND c.contradicted_at IS NULL
                         ) t WHERE rn <= $1
                         """,
-                        anchor_profile_size,
+                    anchor_profile_size,
+                )
+                if anchor_rows:
+                    await conn.executemany(
+                        "INSERT INTO temp._decay_anchors VALUES ($1, $2, $3)",
+                        [
+                            (r["platform"], r["user_id"], int(r["cluster_id"]))
+                            for r in anchor_rows
+                        ],
                     )
-                    if anchor_rows:
-                        await conn.executemany(
-                            "INSERT INTO temp._decay_anchors VALUES ($1, $2, $3)",
-                            [
-                                (r["platform"], r["user_id"], int(r["cluster_id"]))
-                                for r in anchor_rows
-                            ],
-                        )
-                    anchor_gate = (
-                        " AND NOT EXISTS (SELECT 1 FROM temp._decay_anchors x "
-                        "WHERE x.platform = memory_fact_cluster.platform "
-                        "AND x.user_id = memory_fact_cluster.user_id "
-                        "AND x.cluster_id = memory_fact_cluster.id)"
-                    )
+                anchor_gate = (
+                    " AND NOT EXISTS (SELECT 1 FROM temp._decay_anchors x "
+                    "WHERE x.platform = memory_fact_cluster.platform "
+                    "AND x.user_id = memory_fact_cluster.user_id "
+                    "AND x.cluster_id = memory_fact_cluster.id)"
+                )
 
-                # 1) Recent/commitment-dimension expiry demotion (calendar
-                # semantics, ungated) + profile-row cascade; commitment
-                # counted from COALESCE(last_evidence_at, occurred_at) —
-                # same semantics as the PG version
-                now_dt = datetime.now(timezone.utc)
-                recent_cutoff = sqlite_format_ts(
-                    now_dt - timedelta(days=recent_expire_days)
-                )
-                commitment_cutoff = sqlite_format_ts(
-                    now_dt - timedelta(days=commitment_expire_days)
-                )
-                expired_rows = await conn.fetch(
-                    f"SELECT id, category FROM {FACT_CLUSTER_TABLE} "  # noqa: S608
-                    "WHERE status IN ('active', 'profiled') "
-                    "AND ((category = 'recent' AND occurred_at < $1) "
-                    "OR (category = 'commitment' "
-                    "AND COALESCE(last_evidence_at, occurred_at) < $2))",
-                    recent_cutoff,
-                    commitment_cutoff,
-                )
-                expired_ids = [int(r["id"]) for r in expired_rows]
-                expired_recent = sum(
-                    1 for r in expired_rows if r["category"] == "recent"
-                )
-                expired_commitment = sum(
-                    1 for r in expired_rows if r["category"] == "commitment"
-                )
-                expired_cleaned = 0
-                if expired_ids:
-                    phs = ", ".join(f"${i + 2}" for i in range(len(expired_ids)))
-                    await conn.execute(
-                        f"UPDATE {FACT_CLUSTER_TABLE} SET "  # noqa: S608
-                        f"status = 'pending_uncertain', demoted_at = $1, "
-                        f"updated_at = $1 WHERE id IN ({phs})",
-                        now, *expired_ids,
-                    )
-                    # DELETE has no $1 (now) prefix param — placeholders run
-                    # $1..$n on their own and must not reuse the $2..$n+1
-                    # prepared for the UPDATE (misbound / out-of-bounds)
-                    del_phs = ", ".join(f"${i + 1}" for i in range(len(expired_ids)))
-                    del_status = await conn.execute(
-                        "DELETE FROM memory_user_profile WHERE cluster_id "
-                        f"IN ({del_phs})",
-                        *expired_ids,
-                    )
-                    # Await before splitting: chaining .rsplit directly onto
-                    # the await would act on the coroutine object
-                    expired_cleaned = int(del_status.rsplit(" ", 1)[-1])
-
-                # 2) Non-recent score decay (evidence floor inside the SQL
-                # CASE, same shape as PG)
-                if sticky_evidence_count > 0:
-                    score_set = (
-                        "score = CASE WHEN evidence_count >= $2 "
-                        "AND contradicted_at IS NULL AND score * $1 < $3 "
-                        "THEN $3 ELSE score * $1 END, updated_at = $4"
-                    )
-                    decay_params: list = [
-                        decay_factor, sticky_evidence_count, demote_threshold, now,
-                    ]
-                else:
-                    score_set = "score = score * $1, updated_at = $2"
-                    decay_params = [decay_factor, now]
+            # 1) Recent/commitment-dimension expiry demotion (calendar
+            # semantics, ungated) + profile-row cascade; commitment
+            # counted from COALESCE(last_evidence_at, occurred_at) —
+            # same semantics as the PG version
+            now_dt = datetime.now(timezone.utc)
+            recent_cutoff = sqlite_format_ts(
+                now_dt - timedelta(days=recent_expire_days)
+            )
+            commitment_cutoff = sqlite_format_ts(
+                now_dt - timedelta(days=commitment_expire_days)
+            )
+            expired_rows = await conn.fetch(
+                f"SELECT id, category FROM {FACT_CLUSTER_TABLE} "  # noqa: S608
+                "WHERE status IN ('active', 'profiled') "
+                "AND ((category = 'recent' AND occurred_at < $1) "
+                "OR (category = 'commitment' "
+                "AND COALESCE(last_evidence_at, occurred_at) < $2))",
+                recent_cutoff,
+                commitment_cutoff,
+            )
+            expired_ids = [int(r["id"]) for r in expired_rows]
+            expired_recent = sum(
+                1 for r in expired_rows if r["category"] == "recent"
+            )
+            expired_commitment = sum(
+                1 for r in expired_rows if r["category"] == "commitment"
+            )
+            expired_cleaned = 0
+            if expired_ids:
+                phs = ", ".join(f"${i + 2}" for i in range(len(expired_ids)))
                 await conn.execute(
-                    f"UPDATE {FACT_CLUSTER_TABLE} SET {score_set} "  # noqa: S608
-                    "WHERE category <> 'recent' "
-                    "AND status IN ('active', 'profiled')"
-                    f"{gate}{anchor_gate}",
-                    *decay_params,
+                    f"UPDATE {FACT_CLUSTER_TABLE} SET "  # noqa: S608
+                    f"status = 'pending_uncertain', demoted_at = $1, "
+                    f"updated_at = $1 WHERE id IN ({phs})",
+                    now, *expired_ids,
                 )
+                # DELETE has no $1 (now) prefix param — placeholders run
+                # $1..$n on their own and must not reuse the $2..$n+1
+                # prepared for the UPDATE (misbound / out-of-bounds)
+                del_phs = ", ".join(f"${i + 1}" for i in range(len(expired_ids)))
+                del_status = await conn.execute(
+                    "DELETE FROM memory_user_profile WHERE cluster_id "
+                    f"IN ({del_phs})",
+                    *expired_ids,
+                )
+                # Await before splitting: chaining .rsplit directly onto
+                # the await would act on the coroutine object
+                expired_cleaned = int(del_status.rsplit(" ", 1)[-1])
 
-                # 3) Profiled demotion check (on decayed scores) +
-                # profile-row cascade
-                demoted_ids = [
-                    int(r["id"])
-                    for r in await conn.fetch(
-                        f"SELECT id FROM {FACT_CLUSTER_TABLE} WHERE "  # noqa: S608
-                        "status = 'profiled' AND score < $1"
-                        f"{gate}{anchor_gate}",
-                        demote_threshold,
-                    )
+            # 2) Non-recent score decay (evidence floor inside the SQL
+            # CASE, same shape as PG)
+            if sticky_evidence_count > 0:
+                score_set = (
+                    "score = CASE WHEN evidence_count >= $2 "
+                    "AND contradicted_at IS NULL AND score * $1 < $3 "
+                    "THEN $3 ELSE score * $1 END, updated_at = $4"
+                )
+                decay_params: list = [
+                    decay_factor, sticky_evidence_count, demote_threshold, now,
                 ]
-                demoted_cleaned = 0
-                if demoted_ids:
-                    phs = ", ".join(f"${i + 2}" for i in range(len(demoted_ids)))
-                    await conn.execute(
-                        f"UPDATE {FACT_CLUSTER_TABLE} SET "  # noqa: S608
-                        f"status = 'pending_uncertain', demoted_at = $1, "
-                        f"updated_at = $1 WHERE id IN ({phs})",
-                        now, *demoted_ids,
-                    )
-                    # Same as above: the DELETE placeholders run $1..$n on
-                    # their own
-                    del_phs = ", ".join(f"${i + 1}" for i in range(len(demoted_ids)))
-                    del_status = await conn.execute(
-                        "DELETE FROM memory_user_profile WHERE cluster_id "
-                        f"IN ({del_phs})",
-                        *demoted_ids,
-                    )
-                    demoted_cleaned = int(del_status.rsplit(" ", 1)[-1])
+            else:
+                score_set = "score = score * $1, updated_at = $2"
+                decay_params = [decay_factor, now]
+            await conn.execute(
+                f"UPDATE {FACT_CLUSTER_TABLE} SET {score_set} "  # noqa: S608
+                "WHERE category <> 'recent' "
+                "AND status IN ('active', 'profiled')"
+                f"{gate}{anchor_gate}",
+                *decay_params,
+            )
 
-                # 4) pending_uncertain death after pending_dead_days
-                # (gated)
-                dead_cutoff = sqlite_format_ts(
-                    datetime.now(timezone.utc) - timedelta(days=pending_dead_days)
+            # 3) Profiled demotion check (on decayed scores) +
+            # profile-row cascade
+            demoted_ids = [
+                int(r["id"])
+                for r in await conn.fetch(
+                    f"SELECT id FROM {FACT_CLUSTER_TABLE} WHERE "  # noqa: S608
+                    "status = 'profiled' AND score < $1"
+                    f"{gate}{anchor_gate}",
+                    demote_threshold,
                 )
-                dead_rowcount = await conn.execute(
-                    f"UPDATE {FACT_CLUSTER_TABLE} SET status = 'dead', "  # noqa: S608
-                    "updated_at = $1 WHERE status = 'pending_uncertain' "
-                    "AND COALESCE(demoted_at, last_evidence_at, occurred_at) < $2"
-                    f"{gate}",
-                    now, dead_cutoff,
+            ]
+            demoted_cleaned = 0
+            if demoted_ids:
+                phs = ", ".join(f"${i + 2}" for i in range(len(demoted_ids)))
+                await conn.execute(
+                    f"UPDATE {FACT_CLUSTER_TABLE} SET "  # noqa: S608
+                    f"status = 'pending_uncertain', demoted_at = $1, "
+                    f"updated_at = $1 WHERE id IN ({phs})",
+                    now, *demoted_ids,
                 )
+                # Same as above: the DELETE placeholders run $1..$n on
+                # their own
+                del_phs = ", ".join(f"${i + 1}" for i in range(len(demoted_ids)))
+                del_status = await conn.execute(
+                    "DELETE FROM memory_user_profile WHERE cluster_id "
+                    f"IN ({del_phs})",
+                    *demoted_ids,
+                )
+                demoted_cleaned = int(del_status.rsplit(" ", 1)[-1])
 
-                await conn.execute("DROP TABLE IF EXISTS temp._decay_anchors")
-                await conn.execute("DROP TABLE IF EXISTS temp._decay_active_pairs")
+            # 4) pending_uncertain death after pending_dead_days
+            # (gated)
+            dead_cutoff = sqlite_format_ts(
+                datetime.now(timezone.utc) - timedelta(days=pending_dead_days)
+            )
+            dead_rowcount = await conn.execute(
+                f"UPDATE {FACT_CLUSTER_TABLE} SET status = 'dead', "  # noqa: S608
+                "updated_at = $1 WHERE status = 'pending_uncertain' "
+                "AND COALESCE(demoted_at, last_evidence_at, occurred_at) < $2"
+                f"{gate}",
+                now, dead_cutoff,
+            )
+
+            await conn.execute("DROP TABLE IF EXISTS temp._decay_anchors")
+            await conn.execute("DROP TABLE IF EXISTS temp._decay_active_pairs")
 
         return {
             "expired_recent": expired_recent,
@@ -1806,47 +1800,46 @@ class SQLiteMemoryDatabase(MemoryBackend):
         """Promotion pass: active clusters reaching the threshold become
         profiled with a profile-table upsert (single transaction)."""
         now = _now_ts()
-        async with self.pool.acquire() as conn:
-            async with conn.transaction():
-                promoted = await conn.fetch(
-                    f"SELECT id, platform, user_id, category, "  # noqa: S608
-                    "canonical_statement, score, related_user_ids FROM "
-                    f"{FACT_CLUSTER_TABLE} "
-                    "WHERE status = 'active' AND score >= CASE "
-                    "WHEN category = 'recent' THEN $2 "
-                    "WHEN category = 'naming' THEN $3 "
-                    "ELSE $1 END",
-                    promote_threshold,
-                    recent_promote_threshold,
-                    naming_promote_threshold,
+        async with self.pool.acquire() as conn, conn.transaction():
+            promoted = await conn.fetch(
+                f"SELECT id, platform, user_id, category, "  # noqa: S608
+                "canonical_statement, score, related_user_ids FROM "
+                f"{FACT_CLUSTER_TABLE} "
+                "WHERE status = 'active' AND score >= CASE "
+                "WHEN category = 'recent' THEN $2 "
+                "WHEN category = 'naming' THEN $3 "
+                "ELSE $1 END",
+                promote_threshold,
+                recent_promote_threshold,
+                naming_promote_threshold,
+            )
+            if promoted:
+                ids = [int(r["id"]) for r in promoted]
+                phs = ", ".join(f"${i + 2}" for i in range(len(ids)))
+                await conn.execute(
+                    f"UPDATE {FACT_CLUSTER_TABLE} SET "  # noqa: S608
+                    f"status = 'profiled', updated_at = $1 WHERE id IN ({phs})",
+                    now, *ids,
                 )
-                if promoted:
-                    ids = [int(r["id"]) for r in promoted]
-                    phs = ", ".join(f"${i + 2}" for i in range(len(ids)))
-                    await conn.execute(
-                        f"UPDATE {FACT_CLUSTER_TABLE} SET "  # noqa: S608
-                        f"status = 'profiled', updated_at = $1 WHERE id IN ({phs})",
-                        now, *ids,
-                    )
-                    await conn.executemany(
-                        PROFILE_UPSERT_SQL.format(
-                            source="VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                            updated_at="$8",
-                        ),
-                        [
-                            (
-                                r["platform"], r["user_id"], r["category"],
-                                int(r["id"]), r["canonical_statement"],
-                                float(r["score"]),
-                                # JSON TEXT -> JSON TEXT pass-through (the
-                                # column stores the same encoding; feeding it
-                                # through _json_list would iterate the string
-                                # char-by-char and corrupt it)
-                                r["related_user_ids"] or "[]", now,
-                            )
-                            for r in promoted
-                        ],
-                    )
+                await conn.executemany(
+                    PROFILE_UPSERT_SQL.format(
+                        source="VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                        updated_at="$8",
+                    ),
+                    [
+                        (
+                            r["platform"], r["user_id"], r["category"],
+                            int(r["id"]), r["canonical_statement"],
+                            float(r["score"]),
+                            # JSON TEXT -> JSON TEXT pass-through (the
+                            # column stores the same encoding; feeding it
+                            # through _json_list would iterate the string
+                            # char-by-char and corrupt it)
+                            r["related_user_ids"] or "[]", now,
+                        )
+                        for r in promoted
+                    ],
+                )
         return len(promoted)
 
     async def get_kv(self, key: str) -> str | None:
@@ -2270,38 +2263,37 @@ class SQLiteMemoryDatabase(MemoryBackend):
         reason_map = {int(k): str(v)[:200] for k, v in (reasons or {}).items()}
         now = _now_ts()
         count = 0
-        async with self.pool.acquire() as conn:
-            async with conn.transaction():
-                for edge_id in ids:
-                    reason = reason_map.get(edge_id, "")
-                    if expected_updated_at:
-                        ts = expected_updated_at.get(edge_id)
-                        ts_text = (
-                            sqlite_format_ts(_ensure_tz(ts)) if ts else None
-                        )
-                        if ts_text is None:
-                            continue
-                        row = await conn.fetchrow(
-                            "UPDATE memory_entity_edge SET status = 'superseded', "
-                            "superseded_at = $2, updated_at = $2, "
-                            "supersede_reason = CASE WHEN $3 <> '' THEN $3 "
-                            "ELSE supersede_reason END "
-                            "WHERE id = $1 AND updated_at = $4 "
-                            "AND status <> 'superseded' RETURNING id",
-                            edge_id, now, reason, ts_text,
-                        )
-                    else:
-                        row = await conn.fetchrow(
-                            "UPDATE memory_entity_edge SET status = 'superseded', "
-                            "superseded_at = $2, updated_at = $2, "
-                            "supersede_reason = CASE WHEN $3 <> '' THEN $3 "
-                            "ELSE supersede_reason END "
-                            "WHERE id = $1 AND status <> 'superseded' "
-                            "RETURNING id",
-                            edge_id, now, reason,
-                        )
-                    if row is not None:
-                        count += 1
+        async with self.pool.acquire() as conn, conn.transaction():
+            for edge_id in ids:
+                reason = reason_map.get(edge_id, "")
+                if expected_updated_at:
+                    ts = expected_updated_at.get(edge_id)
+                    ts_text = (
+                        sqlite_format_ts(_ensure_tz(ts)) if ts else None
+                    )
+                    if ts_text is None:
+                        continue
+                    row = await conn.fetchrow(
+                        "UPDATE memory_entity_edge SET status = 'superseded', "
+                        "superseded_at = $2, updated_at = $2, "
+                        "supersede_reason = CASE WHEN $3 <> '' THEN $3 "
+                        "ELSE supersede_reason END "
+                        "WHERE id = $1 AND updated_at = $4 "
+                        "AND status <> 'superseded' RETURNING id",
+                        edge_id, now, reason, ts_text,
+                    )
+                else:
+                    row = await conn.fetchrow(
+                        "UPDATE memory_entity_edge SET status = 'superseded', "
+                        "superseded_at = $2, updated_at = $2, "
+                        "supersede_reason = CASE WHEN $3 <> '' THEN $3 "
+                        "ELSE supersede_reason END "
+                        "WHERE id = $1 AND status <> 'superseded' "
+                        "RETURNING id",
+                        edge_id, now, reason,
+                    )
+                if row is not None:
+                    count += 1
         return count
 
     async def supersede_backfill_edges_of(self, conn, cluster_ids: list[int]) -> int:
@@ -2749,14 +2741,13 @@ class SQLiteMemoryDatabase(MemoryBackend):
                 parts.append(f"user_id = ${len(params)}")
             sql += " AND (" + " OR ".join(parts) + ")"
         sql += " RETURNING id"
-        async with self.pool.acquire() as conn:
-            async with conn.transaction():
-                row = await conn.fetchrow(sql, *params)
-                if row is not None:
-                    await conn.execute(
-                        "DELETE FROM memory_chat_summary_fts WHERE summary_id = $1",
-                        int(row["id"]),
-                    )
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(sql, *params)
+            if row is not None:
+                await conn.execute(
+                    "DELETE FROM memory_chat_summary_fts WHERE summary_id = $1",
+                    int(row["id"]),
+                )
         return row is not None
 
     # ------------------------------------------------------------------
@@ -2914,75 +2905,74 @@ class SQLiteMemoryDatabase(MemoryBackend):
         if action not in ("drop", "dispute", "reactivate"):
             raise ValueError(f"不支持的簇状态操作: {action}")
         now = _now_ts()
-        async with self.pool.acquire() as conn:
-            async with conn.transaction():
-                row = await conn.fetchrow(
-                    f"SELECT platform, user_id, status, replaced_by, "
-                    f"contradicted_at "
-                    f"FROM {FACT_CLUSTER_TABLE} WHERE id = $1",
-                    cluster_id,
-                )
-                if row is None:
-                    return {"changed": False, "status": "", "replaced_by": None}
-                status = row["status"]
-                # Owner mismatch reads identically to "not found" (never
-                # leak the existence of another user's cluster)
-                if platform and row["platform"] != platform:
-                    return {"changed": False, "status": "", "replaced_by": None}
-                if user_id and row["user_id"] != user_id:
-                    return {"changed": False, "status": "", "replaced_by": None}
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                f"SELECT platform, user_id, status, replaced_by, "
+                f"contradicted_at "
+                f"FROM {FACT_CLUSTER_TABLE} WHERE id = $1",
+                cluster_id,
+            )
+            if row is None:
+                return {"changed": False, "status": "", "replaced_by": None}
+            status = row["status"]
+            # Owner mismatch reads identically to "not found" (never
+            # leak the existence of another user's cluster)
+            if platform and row["platform"] != platform:
+                return {"changed": False, "status": "", "replaced_by": None}
+            if user_id and row["user_id"] != user_id:
+                return {"changed": False, "status": "", "replaced_by": None}
 
-                def _unchanged() -> dict:
-                    return {
-                        "changed": False,
-                        "status": status,
-                        "replaced_by": row["replaced_by"],
-                    }
+            def _unchanged() -> dict:
+                return {
+                    "changed": False,
+                    "status": status,
+                    "replaced_by": row["replaced_by"],
+                }
 
-                if action == "drop":
-                    if status not in ("active", "profiled", "pending_uncertain"):
-                        return _unchanged()
-                    await conn.execute(
-                        f"UPDATE {FACT_CLUSTER_TABLE} SET status = 'dead', "
-                        "updated_at = $2 WHERE id = $1",
-                        cluster_id, now,
-                    )
-                    await conn.execute(
-                        PROFILE_DELETE_BY_CLUSTER_SQL,
-                        cluster_id,
-                    )
-                    return {"changed": True, "status": "dead", "replaced_by": None}
-                if action == "dispute":
-                    if status not in ("active", "profiled"):
-                        return _unchanged()
-                    if row["contradicted_at"] is not None:
-                        # Contradiction flag already set: same as the PG
-                        # RETURNING-miss branch — read back the current state
-                        # and report changed=False (under BEGIN IMMEDIATE this
-                        # read sees the latest state, so a repeated dispute
-                        # never falsely reports a status change)
-                        return _unchanged()
-                    await conn.execute(
-                        f"UPDATE {FACT_CLUSTER_TABLE} SET contradicted_at = $2 "
-                        "WHERE id = $1 AND contradicted_at IS NULL",
-                        cluster_id, now,
-                    )
-                    return {
-                        "changed": True,
-                        "status": status,
-                        "replaced_by": None,
-                    }
-                # reactivate: dead/pending_uncertain only (replaced has a
-                # successor — reviving it would contradict the successor;
-                # caller points the model at dispute on the successor)
-                if status not in ("dead", "pending_uncertain"):
+            if action == "drop":
+                if status not in ("active", "profiled", "pending_uncertain"):
                     return _unchanged()
                 await conn.execute(
-                    f"UPDATE {FACT_CLUSTER_TABLE} SET status = 'active', "
-                    "demoted_at = NULL, updated_at = $2 WHERE id = $1",
+                    f"UPDATE {FACT_CLUSTER_TABLE} SET status = 'dead', "
+                    "updated_at = $2 WHERE id = $1",
                     cluster_id, now,
                 )
-                return {"changed": True, "status": "active", "replaced_by": None}
+                await conn.execute(
+                    PROFILE_DELETE_BY_CLUSTER_SQL,
+                    cluster_id,
+                )
+                return {"changed": True, "status": "dead", "replaced_by": None}
+            if action == "dispute":
+                if status not in ("active", "profiled"):
+                    return _unchanged()
+                if row["contradicted_at"] is not None:
+                    # Contradiction flag already set: same as the PG
+                    # RETURNING-miss branch — read back the current state
+                    # and report changed=False (under BEGIN IMMEDIATE this
+                    # read sees the latest state, so a repeated dispute
+                    # never falsely reports a status change)
+                    return _unchanged()
+                await conn.execute(
+                    f"UPDATE {FACT_CLUSTER_TABLE} SET contradicted_at = $2 "
+                    "WHERE id = $1 AND contradicted_at IS NULL",
+                    cluster_id, now,
+                )
+                return {
+                    "changed": True,
+                    "status": status,
+                    "replaced_by": None,
+                }
+            # reactivate: dead/pending_uncertain only (replaced has a
+            # successor — reviving it would contradict the successor;
+            # caller points the model at dispute on the successor)
+            if status not in ("dead", "pending_uncertain"):
+                return _unchanged()
+            await conn.execute(
+                f"UPDATE {FACT_CLUSTER_TABLE} SET status = 'active', "
+                "demoted_at = NULL, updated_at = $2 WHERE id = $1",
+                cluster_id, now,
+            )
+            return {"changed": True, "status": "active", "replaced_by": None}
 
     async def restore_summary(
         self, summary_id: int, session_id: str = ""

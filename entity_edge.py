@@ -32,7 +32,6 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional
 
 # Label length constraint (2-8 char Chinese phrase, word form taken
 # from message text)
@@ -102,7 +101,7 @@ class EncodedRelation:
     object_display_name: str = ""
 
 
-def parse_relation(item: object) -> Optional[EncodedRelation]:
+def parse_relation(item: object) -> EncodedRelation | None:
     """Parse a single relations element; return None when fields are invalid (better missing than wrong).
 
     Validation: both endpoint uids non-empty and distinct (self-loops are meaningless); label 2-8
@@ -197,7 +196,7 @@ def split_reverse_echo_rows(
 
 
 def filter_stopword_rows(
-    rows: list[dict], stopwords: Optional[list[str]]
+    rows: list[dict], stopwords: list[str] | None
 ) -> tuple[list[dict], int]:
     """Write-side stopword label interception (pure function): rows whose label hits the stopword table are dropped whole.
 
@@ -246,7 +245,7 @@ def select_relation_edges(
     bot_uid: object,
     session_platform: str,
     bot_addressed: bool,
-    stopwords: Optional[list[str]],
+    stopwords: list[str] | None,
     max_neighbors: int,
     max_lines: int,
 ) -> list[dict]:

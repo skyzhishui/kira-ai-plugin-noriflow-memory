@@ -53,9 +53,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _harness import load_module  # noqa: E402
-
 import asyncpg  # noqa: E402 -- used to emulate the pre-migration column error
+from _harness import load_module  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 

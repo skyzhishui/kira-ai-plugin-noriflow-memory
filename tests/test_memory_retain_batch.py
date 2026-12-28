@@ -39,7 +39,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_noriflow_memory import (  # noqa: E402
     FakeCtx,
-    FakeDB,
     FakeSession,
     _ready_plugin,
     make_msg,
@@ -462,7 +461,6 @@ class TestRetainBatchRecovery(unittest.TestCase):
         self.assertEqual(len(captured), 1, "停机前未满批应被强制编码")
 
 
-import json  # noqa: E402  (kept at the bottom to keep the header imports tidy)
 
 
 class TestRetainBatchSQLiteBackend(unittest.TestCase):

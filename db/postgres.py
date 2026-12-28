@@ -39,19 +39,18 @@ from ..entity_edge import (
     split_reverse_echo_rows,
 )
 from .base import (
-    CHAT_SUMMARY_TABLE,
-    FACT_CLUSTER_TABLE,
-    FACT_RAW_TABLE,
-    MemoryBackend,
-    PROFILE_DELETE_BY_CLUSTER_SQL,
-    PROFILE_UPSERT_SQL,
     _BACKFILL_TABLES,
     _BACKFILL_TEXT_COLUMNS,
     _MIGRATION_NAME_RE,
-    _Params,
+    CHAT_SUMMARY_TABLE,
+    FACT_CLUSTER_TABLE,
+    PROFILE_DELETE_BY_CLUSTER_SQL,
+    PROFILE_UPSERT_SQL,
+    MemoryBackend,
     _dedupe_keep_time,
     _ensure_tz,
     _like_contains_pattern,
+    _Params,
     _rrf_fuse,
     build_search_text,
     vector_literal,
@@ -1903,21 +1902,20 @@ class MemoryDatabase(MemoryBackend):
         Returns:
             Clusters promoted in this run.
         """
-        async with self.pool.acquire() as conn:
-            async with conn.transaction():
-                upserted_sql = (
-                    PROFILE_UPSERT_SQL.format(
-                        source=(
-                            "SELECT platform, user_id, category, id, "
-                            "canonical_statement, score, related_user_ids "
-                            "FROM promoted"
-                        ),
-                        updated_at="now()",
-                    )
-                    + " RETURNING cluster_id"
+        async with self.pool.acquire() as conn, conn.transaction():
+            upserted_sql = (
+                PROFILE_UPSERT_SQL.format(
+                    source=(
+                        "SELECT platform, user_id, category, id, "
+                        "canonical_statement, score, related_user_ids "
+                        "FROM promoted"
+                    ),
+                    updated_at="now()",
                 )
-                row = await conn.fetchrow(
-                    f"""
+                + " RETURNING cluster_id"
+            )
+            row = await conn.fetchrow(
+                f"""
                     WITH promoted AS (
                         UPDATE memory_fact_cluster c
                         SET status = 'profiled', updated_at = now()
@@ -1933,10 +1931,10 @@ class MemoryDatabase(MemoryBackend):
                     ), upserted AS ({upserted_sql})
                     SELECT (SELECT count(*) FROM promoted) AS promoted
                     """,
-                    promote_threshold,
-                    recent_promote_threshold,
-                    naming_promote_threshold,
-                )
+                promote_threshold,
+                recent_promote_threshold,
+                naming_promote_threshold,
+            )
         return row["promoted"]
 
     async def get_kv(self, key: str) -> str | None:
@@ -3385,7 +3383,7 @@ class MemoryDatabase(MemoryBackend):
                 WHERE id = $1 AND archived{session_cond}
                 """,
                 summary_id,
-                *(((session_id,) if session_id else ())),
+                *((session_id,) if session_id else ()),
             )
         return str(status).endswith("1")
 

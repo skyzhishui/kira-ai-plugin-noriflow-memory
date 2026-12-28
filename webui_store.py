@@ -11,12 +11,11 @@ Query/pagination/correction SQL matches the upstream nori version verbatim
 
 from __future__ import annotations
 
-from core.logging_manager import get_logger
-
 from datetime import datetime
-from typing import Optional
 
 from fastapi import HTTPException
+
+from core.logging_manager import get_logger
 
 from .alias_store import is_placeholder_name
 from .db import (
@@ -102,7 +101,7 @@ def _escape_like(keyword: str) -> str:
     return _like_contains_pattern(keyword)[1:-1]
 
 
-def _dt(value: Optional[datetime]) -> str:
+def _dt(value: datetime | None) -> str:
     """Datetime serialization (None -> empty string; converted to the
     display timezone before display).
 
@@ -356,100 +355,99 @@ async def update_cluster(
         raise HTTPException(status_code=422, detail="canonical_statement 不能为空")
 
     impl = _impl(backend)
-    async with _pool(backend).acquire() as conn:
-        async with conn.transaction():
-            cur = await impl.select_cluster_for_update(conn, cluster_id)
-            if cur is None:
-                raise HTTPException(status_code=404, detail="簇不存在")
-            if new_status is not None and new_status == cur["status"]:
-                # "Keep current status" submissions (the modal always sends
-                # status) are equivalent to not submitting a status at all.
-                new_status = None
-            if new_status is not None and new_status not in _CLUSTER_STATUSES:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"非法状态: {new_status}（可选 {sorted(_CLUSTER_STATUSES)}）",
-                )
-            if (
-                cur["status"] == "replaced"
-                and new_status is not None
-                and new_status != "replaced"
-            ):
-                # Tombstone cluster is read-only: moving it out by hand would
-                # break the successor chain pointed at by replaced_by
-                raise HTTPException(
-                    status_code=422,
-                    detail="replaced 是合并管线墓碑状态，不可手工迁出"
-                    "（如需恢复该说法，请编辑其继任簇或新建簇）",
-                )
-            superseded_edges = 0
-            if (
-                new_status in ("replaced", "dead")
-                and cur["status"] not in ("replaced", "dead")
-            ):
-                # Manual kill: retire backfill-sourced edges whose only
-                # evidence is this cluster (keep edges with live evidence).
-                superseded_edges = await backend.supersede_backfill_edges_of(
-                    conn, [cluster_id]
-                )
-            revived = (
-                new_status in ("active", "profiled")
-                and cur["status"] in ("pending_uncertain", "dead")
+    async with _pool(backend).acquire() as conn, conn.transaction():
+        cur = await impl.select_cluster_for_update(conn, cluster_id)
+        if cur is None:
+            raise HTTPException(status_code=404, detail="簇不存在")
+        if new_status is not None and new_status == cur["status"]:
+            # "Keep current status" submissions (the modal always sends
+            # status) are equivalent to not submitting a status at all.
+            new_status = None
+        if new_status is not None and new_status not in _CLUSTER_STATUSES:
+            raise HTTPException(
+                status_code=422,
+                detail=f"非法状态: {new_status}（可选 {sorted(_CLUSTER_STATUSES)}）",
             )
+        if (
+            cur["status"] == "replaced"
+            and new_status is not None
+            and new_status != "replaced"
+        ):
+            # Tombstone cluster is read-only: moving it out by hand would
+            # break the successor chain pointed at by replaced_by
+            raise HTTPException(
+                status_code=422,
+                detail="replaced 是合并管线墓碑状态，不可手工迁出"
+                "（如需恢复该说法，请编辑其继任簇或新建簇）",
+            )
+        superseded_edges = 0
+        if (
+            new_status in ("replaced", "dead")
+            and cur["status"] not in ("replaced", "dead")
+        ):
+            # Manual kill: retire backfill-sourced edges whose only
+            # evidence is this cluster (keep edges with live evidence).
+            superseded_edges = await backend.supersede_backfill_edges_of(
+                conn, [cluster_id]
+            )
+        revived = (
+            new_status in ("active", "profiled")
+            and cur["status"] in ("pending_uncertain", "dead")
+        )
 
-            statement_changed = (
-                new_statement is not None
-                and str(new_statement) != cur["canonical_statement"]
-            )
-            final_statement = (
-                str(new_statement) if statement_changed else cur["canonical_statement"]
-            )
-            final_score = new_score if new_score is not None else cur["score"]
-            final_status = new_status if new_status is not None else cur["status"]
+        statement_changed = (
+            new_statement is not None
+            and str(new_statement) != cur["canonical_statement"]
+        )
+        final_statement = (
+            str(new_statement) if statement_changed else cur["canonical_statement"]
+        )
+        final_score = new_score if new_score is not None else cur["score"]
+        final_status = new_status if new_status is not None else cur["status"]
 
-            await impl.update_cluster_row(
-                conn, cluster_id, final_statement, final_score, final_status,
-                statement_changed,
-            )
+        await impl.update_cluster_row(
+            conn, cluster_id, final_statement, final_score, final_status,
+            statement_changed,
+        )
 
-            # Profile-table projection sync (related_user_ids aligned with
-            # the cluster — migration 005's "cluster as the single source of
-            # truth" projection invariant, same shape as promote/replace)
-            profiled_now = final_status == "profiled"
-            if profiled_now:
-                if _dialect(backend) == "sqlite":
-                    # SQLite: the timestamp is supplied by Python
-                    await conn.execute(
-                        PROFILE_UPSERT_SQL.format(
-                            source=_PROFILE_VALUES_SOURCE, updated_at="$8"
-                        ),
-                        cur["platform"],
-                        cur["user_id"],
-                        cur["category"],
-                        cluster_id,
-                        final_statement,
-                        final_score,
-                        cur["related_user_ids"] or [],
-                        _now_ts(backend),
-                    )
-                else:
-                    await conn.execute(
-                        PROFILE_UPSERT_SQL.format(
-                            source=_PROFILE_VALUES_SOURCE, updated_at="now()"
-                        ),
-                        cur["platform"],
-                        cur["user_id"],
-                        cur["category"],
-                        cluster_id,
-                        final_statement,
-                        final_score,
-                        cur["related_user_ids"] or [],
-                    )
+        # Profile-table projection sync (related_user_ids aligned with
+        # the cluster — migration 005's "cluster as the single source of
+        # truth" projection invariant, same shape as promote/replace)
+        profiled_now = final_status == "profiled"
+        if profiled_now:
+            if _dialect(backend) == "sqlite":
+                # SQLite: the timestamp is supplied by Python
+                await conn.execute(
+                    PROFILE_UPSERT_SQL.format(
+                        source=_PROFILE_VALUES_SOURCE, updated_at="$8"
+                    ),
+                    cur["platform"],
+                    cur["user_id"],
+                    cur["category"],
+                    cluster_id,
+                    final_statement,
+                    final_score,
+                    cur["related_user_ids"] or [],
+                    _now_ts(backend),
+                )
             else:
                 await conn.execute(
-                    PROFILE_DELETE_BY_CLUSTER_SQL,
+                    PROFILE_UPSERT_SQL.format(
+                        source=_PROFILE_VALUES_SOURCE, updated_at="now()"
+                    ),
+                    cur["platform"],
+                    cur["user_id"],
+                    cur["category"],
                     cluster_id,
+                    final_statement,
+                    final_score,
+                    cur["related_user_ids"] or [],
                 )
+        else:
+            await conn.execute(
+                PROFILE_DELETE_BY_CLUSTER_SQL,
+                cluster_id,
+            )
 
     logger.info(
         "[WebUI] 簇已修正: id=%s user=%s statement_changed=%s score=%s status=%s "
@@ -627,34 +625,33 @@ async def update_summary(backend, summary_id: int, body: dict) -> dict:
     if not content:
         raise HTTPException(status_code=422, detail="content 不能为空")
 
-    async with _pool(backend).acquire() as conn:
-        async with conn.transaction():
-            row = await conn.fetchrow(
-                """
+    async with _pool(backend).acquire() as conn, conn.transaction():
+        row = await conn.fetchrow(
+            """
                 UPDATE memory_chat_summary
                 SET content = $2, embedding = NULL, summarized = true,
                     search_text = $3
                 WHERE id = $1
                 RETURNING id, session_id
                 """,
-                summary_id,
-                content,
-                build_search_text(content),
+            summary_id,
+            content,
+            build_search_text(content),
+        )
+        if row is not None and _dialect(backend) == "sqlite":
+            # FTS5 shadow-table sync (keeps the BM25 leg aligned with the
+            # new body)
+            await conn.execute(
+                "DELETE FROM memory_chat_summary_fts WHERE summary_id = $1",
+                int(row["id"]),
             )
-            if row is not None and _dialect(backend) == "sqlite":
-                # FTS5 shadow-table sync (keeps the BM25 leg aligned with the
-                # new body)
+            search_text = build_search_text(content)
+            if search_text:
                 await conn.execute(
-                    "DELETE FROM memory_chat_summary_fts WHERE summary_id = $1",
-                    int(row["id"]),
+                    "INSERT INTO memory_chat_summary_fts"
+                    " (summary_id, text) VALUES ($1, $2)",
+                    int(row["id"]), search_text,
                 )
-                search_text = build_search_text(content)
-                if search_text:
-                    await conn.execute(
-                        "INSERT INTO memory_chat_summary_fts"
-                        " (summary_id, text) VALUES ($1, $2)",
-                        int(row["id"]), search_text,
-                    )
     if row is None:
         raise HTTPException(status_code=404, detail="摘要不存在")
     logger.info(
@@ -868,56 +865,55 @@ async def delete_user_memories(
     user_id = (user_id or "").strip()
     if not platform or not user_id:
         raise HTTPException(status_code=422, detail="platform 与 user_id 均不能为空")
-    async with _pool(backend).acquire() as conn:
-        async with conn.transaction():
-            cluster_ids = [
-                r["id"]
-                for r in await conn.fetch(
-                    "SELECT id FROM memory_fact_cluster "
-                    "WHERE platform = $1 AND user_id = $2",
-                    platform,
-                    user_id,
-                )
-            ]
-            edges_retired = await backend.supersede_backfill_edges_of(
-                conn, cluster_ids
-            )
-            counts: dict[str, int] = {}
-            wait_del = await conn.execute(
-                "DELETE FROM memory_user_profile "
+    async with _pool(backend).acquire() as conn, conn.transaction():
+        cluster_ids = [
+            r["id"]
+            for r in await conn.fetch(
+                "SELECT id FROM memory_fact_cluster "
                 "WHERE platform = $1 AND user_id = $2",
                 platform,
                 user_id,
             )
-            counts["profiles"] = int(str(wait_del).rsplit(" ", 1)[-1])
-            wait_del = await conn.execute(
-                "DELETE FROM memory_fact_cluster "
-                "WHERE platform = $1 AND user_id = $2",
-                platform,
-                user_id,
-            )
-            counts["clusters"] = int(str(wait_del).rsplit(" ", 1)[-1])
-            wait_del = await conn.execute(
-                "DELETE FROM memory_persona_fact_raw "
-                "WHERE platform = $1 AND user_id = $2",
-                platform,
-                user_id,
-            )
-            counts["facts"] = int(str(wait_del).rsplit(" ", 1)[-1])
-            wait_del = await conn.execute(
-                "DELETE FROM memory_entity_alias "
-                "WHERE platform = $1 AND user_id = $2",
-                platform,
-                user_id,
-            )
-            counts["aliases"] = int(str(wait_del).rsplit(" ", 1)[-1])
-            wait_del = await conn.execute(
-                "DELETE FROM memory_entity_edge "
-                "WHERE platform = $1 AND (subject_uid = $2 OR object_uid = $2)",
-                platform,
-                user_id,
-            )
-            counts["edges"] = int(str(wait_del).rsplit(" ", 1)[-1])
+        ]
+        edges_retired = await backend.supersede_backfill_edges_of(
+            conn, cluster_ids
+        )
+        counts: dict[str, int] = {}
+        wait_del = await conn.execute(
+            "DELETE FROM memory_user_profile "
+            "WHERE platform = $1 AND user_id = $2",
+            platform,
+            user_id,
+        )
+        counts["profiles"] = int(str(wait_del).rsplit(" ", 1)[-1])
+        wait_del = await conn.execute(
+            "DELETE FROM memory_fact_cluster "
+            "WHERE platform = $1 AND user_id = $2",
+            platform,
+            user_id,
+        )
+        counts["clusters"] = int(str(wait_del).rsplit(" ", 1)[-1])
+        wait_del = await conn.execute(
+            "DELETE FROM memory_persona_fact_raw "
+            "WHERE platform = $1 AND user_id = $2",
+            platform,
+            user_id,
+        )
+        counts["facts"] = int(str(wait_del).rsplit(" ", 1)[-1])
+        wait_del = await conn.execute(
+            "DELETE FROM memory_entity_alias "
+            "WHERE platform = $1 AND user_id = $2",
+            platform,
+            user_id,
+        )
+        counts["aliases"] = int(str(wait_del).rsplit(" ", 1)[-1])
+        wait_del = await conn.execute(
+            "DELETE FROM memory_entity_edge "
+            "WHERE platform = $1 AND (subject_uid = $2 OR object_uid = $2)",
+            platform,
+            user_id,
+        )
+        counts["edges"] = int(str(wait_del).rsplit(" ", 1)[-1])
     logger.warning(
         "[WebUI] 用户记忆已级联删除: %s:%s %s（另有 %d 条回填来源边置墓碑）",
         platform, user_id, counts, edges_retired,

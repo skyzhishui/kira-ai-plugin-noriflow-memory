@@ -16,6 +16,7 @@ import json
 import sys
 import tempfile
 import time
+
 try:
     import tomllib  # noqa: F401  # placeholder kept for parity with the upstream nori tests (this side stores config as json)
 except ModuleNotFoundError:  # Python 3.10 has no stdlib tomllib; tomli ships via requirements.txt
@@ -35,11 +36,10 @@ _pkg = types.ModuleType("noriflow_memory_pkg")
 _pkg.__path__ = [str(PLUGIN_DIR)]
 sys.modules.setdefault("noriflow_memory_pkg", _pkg)
 
-from noriflow_memory_pkg import config_web  # noqa: E402
 from noriflow_memory_pkg.config import LocalMemoryConfig  # noqa: E402
 from noriflow_memory_pkg.config_web import (  # noqa: E402
-    SaveBlocked,
     _MASK,
+    SaveBlocked,
     _field_type,
     _literal_options,
     build_payload,
@@ -73,7 +73,7 @@ class TestFieldType(unittest.TestCase):
         self.assertEqual(_field_type(None | str), "str")
 
     def test_nested_optional(self):
-        self.assertEqual(_field_type(Optional[Optional[float]]), "float")
+        self.assertEqual(_field_type(Optional[float | None]), "float")
         self.assertEqual(_field_type(float | None | None), "float")
 
     def test_optional_list_stays_list(self):

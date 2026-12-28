@@ -23,11 +23,9 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 

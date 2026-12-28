@@ -31,10 +31,10 @@ not participating in recall), without blocking retain.
 
 from __future__ import annotations
 
-from core.logging_manager import get_logger
-
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
+
+from core.logging_manager import get_logger
 
 from .clients import FastLlmExit
 from .contracts import EncodedFact
@@ -218,11 +218,11 @@ class MemoryEncoder:
     def __init__(
         self,
         llm: FastLlmExit,
-        prompt_dir: Optional[str | Path] = None,
+        prompt_dir: str | Path | None = None,
         input_max_chars: int = 0,
         relations_enabled: bool = False,
         naming_enabled: bool = True,
-        config: Optional["LocalMemoryConfig"] = None,
+        config: LocalMemoryConfig | None = None,
     ) -> None:
         """Initialize the encoder.
 
@@ -378,7 +378,7 @@ class MemoryEncoder:
         conversation_text: str,
         bot_nickname: str,
         bot_user_id: str,
-    ) -> Optional[tuple[str, list[EncodedFact], list[EncodedRelation]]]:
+    ) -> tuple[str, list[EncodedFact], list[EncodedRelation]] | None:
         """One encoding attempt: prompt render -> LLM -> parse -> payload.
 
         Returns:
@@ -494,7 +494,7 @@ class MemoryEncoder:
         return summary_text, facts, relations
 
     @staticmethod
-    def _parse_fact(item: object) -> Optional[EncodedFact]:
+    def _parse_fact(item: object) -> EncodedFact | None:
         """Parse a single fact dict into EncodedFact; return None for invalid fields.
 
         Statements longer than _FACT_STATEMENT_MAX_CHARS are truncated and

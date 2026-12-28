@@ -60,17 +60,17 @@ Reliability:
 
 from __future__ import annotations
 
-from core.logging_manager import get_logger
-
 import asyncio
 import hashlib
 import json
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
-from typing import Callable, Optional
 
-from .clients import FastLlmExit
+from core.logging_manager import get_logger
+
 from .alias_store import AliasStore, build_fact_code_alias_rows, is_placeholder_name
+from .clients import FastLlmExit
 from .config import LocalMemoryConfig
 from .db import MemoryDatabase, evidence_key, fact_document_id
 from .entity_edge import (
@@ -233,7 +233,7 @@ class FactAdjudicator:
     def __init__(
         self,
         llm: FastLlmExit,
-        prompt_dir: Optional[str | Path] = None,
+        prompt_dir: str | Path | None = None,
     ) -> None:
         """Initialize the adjudicator.
 
@@ -250,7 +250,7 @@ class FactAdjudicator:
 
     async def adjudicate(
         self, fact: dict, candidates: list[dict]
-    ) -> Optional[dict]:
+    ) -> dict | None:
         """Adjudicate the relation between a new fact and all candidate clusters
         (one LLM call).
 
@@ -323,9 +323,7 @@ class FactAdjudicator:
             # check); whole floats (1.0) are normalized back to the real
             # id by baseline width, non-whole ones (1.9) are nulled so
             # int() cannot silently truncate into the wrong cluster
-            if isinstance(cluster_id, bool):
-                cluster_id = None
-            elif (
+            if isinstance(cluster_id, bool) or (
                 isinstance(cluster_id, float) and not cluster_id.is_integer()
             ):
                 cluster_id = None
@@ -366,7 +364,7 @@ class RelationAuditor:
     def __init__(
         self,
         llm: FastLlmExit,
-        prompt_dir: Optional[str | Path] = None,
+        prompt_dir: str | Path | None = None,
     ) -> None:
         """Initialize the auditor.
 
@@ -381,7 +379,7 @@ class RelationAuditor:
         )
         self._loader = PromptLoader(self.prompt_dir)
 
-    async def audit(self, edges: list[dict]) -> Optional[dict]:
+    async def audit(self, edges: list[dict]) -> dict | None:
         """Judge whether a batch of edges are valid relation edges (one LLM call).
 
         Args:
@@ -444,9 +442,7 @@ class RelationAuditor:
             edge_id = item.get("id") if isinstance(item, dict) else None
             # Null out bools; normalize whole floats, null non-whole ones
             # (same as FactAdjudicator)
-            if isinstance(edge_id, bool):
-                edge_id = None
-            elif isinstance(edge_id, float) and not edge_id.is_integer():
+            if isinstance(edge_id, bool) or isinstance(edge_id, float) and not edge_id.is_integer():
                 edge_id = None
             else:
                 try:
@@ -486,16 +482,16 @@ class FactMergeAgent:
         db: MemoryDatabase,
         llm: FastLlmExit,
         config: LocalMemoryConfig,
-        prompt_dir: Optional[str | Path] = None,
-        encoder: Optional[MemoryEncoder] = None,
-        embedding_service: Optional[EmbeddingService] = None,
+        prompt_dir: str | Path | None = None,
+        encoder: MemoryEncoder | None = None,
+        embedding_service: EmbeddingService | None = None,
         bot_nickname: str = "",
         bot_id: str = "",
         circuit_breaker=None,
-        tz_provider: Optional[Callable[[], tzinfo]] = None,
-        bot_forms_provider: Optional[Callable[[], list[str]]] = None,
-        alias_name_resolver: Optional[Callable[[str, str], str]] = None,
-        alias_store: Optional[AliasStore] = None,
+        tz_provider: Callable[[], tzinfo] | None = None,
+        bot_forms_provider: Callable[[], list[str]] | None = None,
+        alias_name_resolver: Callable[[str, str], str] | None = None,
+        alias_store: AliasStore | None = None,
     ) -> None:
         """Initialize (does not start the task).
 
@@ -551,9 +547,9 @@ class FactMergeAgent:
         self._alias_store = alias_store
         # Cycle params read self._config at runtime (saving config on the
         # maintenance page takes effect live, no restart needed)
-        self._task: Optional[asyncio.Task] = None
-        self._last_decay_at: Optional[datetime] = None
-        self._last_summary_lifecycle_at: Optional[datetime] = None
+        self._task: asyncio.Task | None = None
+        self._last_decay_at: datetime | None = None
+        self._last_summary_lifecycle_at: datetime | None = None
         # Never overwrite a persisted poison list with the empty fallback
         # when its read failed transiently.
         self._skip_state_read_failed: set[str] = set()
@@ -561,9 +557,9 @@ class FactMergeAgent:
         # kickable event so a manual request short-circuits the interval.
         # The loop stays the only runner — a kicked cycle can never
         # overlap the periodic one.
-        self._kick_event: Optional[asyncio.Event] = None
+        self._kick_event: asyncio.Event | None = None
         self._in_cycle = False
-        self._last_cycle: Optional[dict] = None
+        self._last_cycle: dict | None = None
 
     def _bot_forms(self) -> list[str]:
         """Full-form bot uid set (shared entity_edge resolver: provider
@@ -615,7 +611,7 @@ class FactMergeAgent:
         return self._in_cycle
 
     @property
-    def last_cycle(self) -> Optional[dict]:
+    def last_cycle(self) -> dict | None:
         """Snapshot of the last finished cycle ({"finished_at", "stats"})."""
         return self._last_cycle
 
@@ -813,7 +809,7 @@ class FactMergeAgent:
                         exc_info=True,
                     )
                     continue
-                verdicts: Optional[list[tuple[int, str]]] = None
+                verdicts: list[tuple[int, str]] | None = None
                 if candidates:
                     budget -= 1
                     stats["llm_calls"] += 1
@@ -1436,7 +1432,7 @@ class FactMergeAgent:
     @staticmethod
     def _same_replaced_successors(
         candidates: list[dict],
-        verdicts: Optional[list[tuple[int, str]]],
+        verdicts: list[tuple[int, str]] | None,
     ) -> list[int]:
         """When a same verdict lands on a replaced cluster, return the id list
         of its successors (used for contradiction marking).
@@ -1474,8 +1470,8 @@ class FactMergeAgent:
     def _choose_action(
         fact: dict,
         candidates: list[dict],
-        verdicts: Optional[list[tuple[int, str]]],
-    ) -> tuple[str, Optional[int]]:
+        verdicts: list[tuple[int, str]] | None,
+    ) -> tuple[str, int | None]:
         """Derive the disposition action from the adjudication result
         (priority: correction > same > drift > create a new cluster).
 

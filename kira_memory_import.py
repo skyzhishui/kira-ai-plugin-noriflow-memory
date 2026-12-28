@@ -57,7 +57,7 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import unquote
 
 try:
@@ -114,7 +114,7 @@ _TOML_GLOBAL_DIRS = (("global/facts", ""), ("global/self/facts", "self"),
                      ("global/self/reflections", "self"))
 
 
-def parse_kira_memory_session(session: str) -> Optional[dict]:
+def parse_kira_memory_session(session: str) -> dict | None:
     """Parse a KiraAI session id into live-namespace fields.
 
     Returns:
@@ -134,7 +134,7 @@ def parse_kira_memory_session(session: str) -> Optional[dict]:
             "group_id": sid, "user_id": ""}
 
 
-def parse_content_timestamp(content: str) -> Optional[datetime]:
+def parse_content_timestamp(content: str) -> datetime | None:
     """Parse the "[Sep 10 2026 18:44 Thu]" timestamp embedded at the head
     of a message body.
 
@@ -416,7 +416,7 @@ def _iter_toml_files(source: Path):
                 yield f, "bot", "", ""
 
 
-def _load_toml(path: Path) -> Optional[dict]:
+def _load_toml(path: Path) -> dict | None:
     try:
         with open(path, "rb") as fh:
             return tomllib.load(fh)
@@ -460,7 +460,7 @@ def _toml_occurred_at(data: dict, path: Path) -> datetime:
 def _toml_fact_row(
     data: dict, path: Path, *, platform: str, user_id: str,
     display_name: str, session_id: str, group_id: str,
-) -> Optional[dict]:
+) -> dict | None:
     """TOML memory -> insert_persona_fact_raw argument set (same
     idempotency-key formula as kernel)."""
     statement = str(data.get("text") or "").strip()
@@ -822,7 +822,7 @@ async def _table_counts(db) -> dict[str, int]:
     return out
 
 
-async def _read_last_run_key(db, key: str) -> Optional[dict]:
+async def _read_last_run_key(db, key: str) -> dict | None:
     """Decode one import marker key, returning None for missing/invalid data."""
     try:
         raw = await db.get_kv(key)
@@ -837,7 +837,7 @@ async def _read_last_run_key(db, key: str) -> Optional[dict]:
         return None
 
 
-async def read_last_run(db) -> Optional[dict]:
+async def read_last_run(db) -> dict | None:
     """Read the file-source import marker shown on the admin page."""
     data = await _read_last_run_key(db, KIRA_MEMORY_IMPORT_KV_KEY)
     # Older releases stored host-db markers in the file-source slot. Do not
@@ -845,7 +845,7 @@ async def read_last_run(db) -> Optional[dict]:
     return None if data and data.get("source") == "host_db" else data
 
 
-async def read_host_last_run(db) -> Optional[dict]:
+async def read_host_last_run(db) -> dict | None:
     """Read the host-db marker, falling back to the old shared slot without writes."""
     data = await _read_last_run_key(db, KIRA_HOST_MEMORY_IMPORT_KV_KEY)
     if data is not None:

@@ -20,7 +20,6 @@ import sys
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -266,7 +265,7 @@ async def test_alias_upsert_sql_and_params() -> None:
 
 
 class _FakeEmbed:
-    async def embed_one(self, text: str) -> Optional[list[float]]:
+    async def embed_one(self, text: str) -> list[float] | None:
         return [0.1]
 
 

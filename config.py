@@ -6,7 +6,7 @@ connection pool / embedding / backfill / breaker fields; recall, merge
 agent, and scoring-state-machine fields land with M3-M5 milestones.
 """
 
-from typing import Literal, Optional
+from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -144,7 +144,7 @@ class LocalMemoryConfig(BaseModel):
         "score_start_medium < 本值 <= score_start_high；本值不高于 medium 起步分时，"
         "medium 也会首次晋档。显式配置可覆盖默认策略。",
     )
-    naming_promote_threshold: Optional[float] = Field(
+    naming_promote_threshold: float | None = Field(
         default=None,
         gt=0,
         description="naming（称呼偏好）维度进画像阈值：缺省（None/不设）从"

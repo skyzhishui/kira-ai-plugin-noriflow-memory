@@ -150,33 +150,32 @@ async def delete_fact(backend, fact_id: int) -> dict:
     array_remove semantics rewritten: fetch affected clusters inside the transaction -> maintain the
     JSON array in Python -> write rows back one by one (BEGIN IMMEDIATE serializes, no lost updates).
     """
-    async with _pool(backend).acquire() as conn:
-        async with conn.transaction():
-            row = await conn.fetchrow(
-                "DELETE FROM memory_persona_fact_raw WHERE id = $1 "
-                "RETURNING id, user_id, statement, extracted_flag",
-                fact_id,
+    async with _pool(backend).acquire() as conn, conn.transaction():
+        row = await conn.fetchrow(
+            "DELETE FROM memory_persona_fact_raw WHERE id = $1 "
+            "RETURNING id, user_id, statement, extracted_flag",
+            fact_id,
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="事实不存在")
+        affected = await conn.fetch(
+            "SELECT id, source_fact_ids FROM memory_fact_cluster "
+            "WHERE EXISTS (SELECT 1 FROM json_each(source_fact_ids) je "
+            "WHERE je.value = $1)",
+            int(fact_id),
+        )
+        for cluster in affected:
+            try:
+                ids = json.loads(cluster["source_fact_ids"] or "[]")
+            except (ValueError, TypeError):
+                ids = []
+            ids = [int(i) for i in ids if int(i) != int(fact_id)]
+            await conn.execute(
+                "UPDATE memory_fact_cluster SET source_fact_ids = $2 "
+                "WHERE id = $1",
+                int(cluster["id"]),
+                json.dumps(ids),
             )
-            if row is None:
-                raise HTTPException(status_code=404, detail="事实不存在")
-            affected = await conn.fetch(
-                "SELECT id, source_fact_ids FROM memory_fact_cluster "
-                "WHERE EXISTS (SELECT 1 FROM json_each(source_fact_ids) je "
-                "WHERE je.value = $1)",
-                int(fact_id),
-            )
-            for cluster in affected:
-                try:
-                    ids = json.loads(cluster["source_fact_ids"] or "[]")
-                except (ValueError, TypeError):
-                    ids = []
-                ids = [int(i) for i in ids if int(i) != int(fact_id)]
-                await conn.execute(
-                    "UPDATE memory_fact_cluster SET source_fact_ids = $2 "
-                    "WHERE id = $1",
-                    int(cluster["id"]),
-                    json.dumps(ids),
-                )
     return dict(row)
 
 

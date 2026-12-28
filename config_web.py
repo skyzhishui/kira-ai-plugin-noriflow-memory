@@ -463,7 +463,7 @@ def prepare_save(submitted: dict, host_values: dict) -> dict:
     }
 
 
-def persist_host_config(config_dir: "Path", plugin_id: str, changed: dict,
+def persist_host_config(config_dir: Path, plugin_id: str, changed: dict,
                         current_host: dict) -> None:
     """Merge changes into the host config file (PLUGIN_CONFIG_DIR/<pid>.json).
 

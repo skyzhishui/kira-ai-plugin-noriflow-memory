@@ -43,10 +43,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Awaitable, Callable, Optional
 
 from .alias_store import is_placeholder_name
 from .db import MemoryDatabase
@@ -56,8 +56,8 @@ try:  # nori-core host
     from nori_core.models_client.prompt import PromptLoader
     from nori_core.utils.json_utils import safe_parse_llm_json
 except ImportError:  # kira host (vendored copies, same API)
-    from .prompt_loader import PromptLoader
     from .json_utils import safe_parse_llm_json
+    from .prompt_loader import PromptLoader
 
 try:  # kira host: route through the host logging manager (std logging
     # records are filtered out by the host and never reach data/log.log —
@@ -237,9 +237,9 @@ class RelationBackfill:
         config,
         bot_user_id: str = "",
         bot_nickname: str = "",
-        prompt_dir: Optional[Path] = None,
+        prompt_dir: Path | None = None,
         batch_size: int = DEFAULT_BATCH_SIZE,
-        bot_forms_provider: Optional[Callable[[], list[str]]] = None,
+        bot_forms_provider: Callable[[], list[str]] | None = None,
     ) -> None:
         """Assemble the backfiller.
 
@@ -274,7 +274,7 @@ class RelationBackfill:
 
     async def run(
         self,
-        progress: Optional[Callable[[dict], None]] = None,
+        progress: Callable[[dict], None] | None = None,
         force_full: bool = False,
     ) -> dict:
         """Run the backfill (id-window paging per batch; a single-batch failure stops, the remainder defers to the next run).
@@ -538,7 +538,7 @@ class RelationBackfill:
         valid_uids: set[str],
         entries: dict[str, _DirectoryEntry],
         names_by_owner: dict[tuple[str, str], str],
-    ) -> Optional[dict]:
+    ) -> dict | None:
         """LLM element -> edge row; return None when any defense fails.
 
         Validation chain: cluster_id references an input row -> parse_relation
@@ -607,7 +607,7 @@ class RelationBackfill:
     @staticmethod
     def _find_entry(
         entries: dict[str, _DirectoryEntry], uid: str
-    ) -> Optional[_DirectoryEntry]:
+    ) -> _DirectoryEntry | None:
         for entry in entries.values():
             if entry.uid == uid:
                 return entry
@@ -623,7 +623,7 @@ class BackfillController:
     plugin lifecycle; the API layer only passes through start/status.
     """
 
-    def __init__(self, factory: Callable[[], Optional[RelationBackfill]]) -> None:
+    def __init__(self, factory: Callable[[], RelationBackfill | None]) -> None:
         """Assemble the controller.
 
         Args:
@@ -632,7 +632,7 @@ class BackfillController:
                 plugin assembly layer).
         """
         self._factory = factory
-        self._task: Optional[asyncio.Task] = None
+        self._task: asyncio.Task | None = None
         self.state: dict = self._fresh_state()
 
     @staticmethod

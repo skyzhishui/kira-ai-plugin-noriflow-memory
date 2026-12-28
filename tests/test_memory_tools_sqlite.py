@@ -141,7 +141,7 @@ async def main_async() -> None:
     # Repeated upsert with the same document_id: DO UPDATE returns the
     # same row id (idempotency closes the loop)
     again = await db.upsert_persona_fact_raw_for_apply(
-        document_id=f"doc-小周不吃辣-u1",
+        document_id="doc-小周不吃辣-u1",
         platform="napcat", user_id="u1", related_user_ids=[],
         display_name="", category="stable", statement="小周不吃辣",
         confidence="high", session_id="s1", group_id="",
@@ -159,7 +159,7 @@ async def main_async() -> None:
             " WHERE id = $1", fid1,
         )
     await db.upsert_persona_fact_raw_for_apply(
-        document_id=f"doc-小周不吃辣-u1",
+        document_id="doc-小周不吃辣-u1",
         platform="napcat", user_id="u1", related_user_ids=[],
         display_name="", category="stable", statement="小周不吃辣",
         confidence="high", session_id="s1", group_id="",
@@ -176,7 +176,7 @@ async def main_async() -> None:
         f"display_name={row['display_name']!r}（空串刷掉了既有名字）",
     )
     await db.upsert_persona_fact_raw_for_apply(
-        document_id=f"doc-小周不吃辣-u1",
+        document_id="doc-小周不吃辣-u1",
         platform="napcat", user_id="u1", related_user_ids=[],
         display_name="周老板", category="stable", statement="小周不吃辣",
         confidence="high", session_id="s1", group_id="",

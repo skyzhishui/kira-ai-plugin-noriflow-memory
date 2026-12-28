@@ -42,7 +42,7 @@ class MemoryDBCircuitBreaker:
         self,
         failure_threshold: int = 5,
         recovery_seconds: float = 60.0,
-        config: "LocalMemoryConfig | None" = None,
+        config: LocalMemoryConfig | None = None,
     ) -> None:
         """Initialize the circuit breaker.
 

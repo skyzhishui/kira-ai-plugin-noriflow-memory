@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Optional
 
 # === Body packet-mimicry signatures (almost never occur in normal chat) ===
 _PACKET_MIMIC_HEADER_RE = re.compile(r'<msg\s+ts="\d{4}-\d{2}-\d{2}')
@@ -73,7 +72,7 @@ def sanitize_envelope_field(value: str) -> str:
     )
 
 
-def format_datetime(dt: Optional[datetime]) -> str:
+def format_datetime(dt: datetime | None) -> str:
     """Timestamp text: YYYY-MM-DD HH:MM:SS (empty string for None)."""
     if not dt:
         return ""
@@ -83,7 +82,7 @@ def format_datetime(dt: Optional[datetime]) -> str:
 def format_history_message(
     speaker_name: str,
     content: str,
-    timestamp: Optional[datetime] = None,
+    timestamp: datetime | None = None,
     user_id: str = "",
     is_self_message: bool = False,
     is_at_bot: bool = False,

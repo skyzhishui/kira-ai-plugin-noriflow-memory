@@ -21,8 +21,8 @@ from __future__ import annotations
 import re
 import time
 import unicodedata
+from collections.abc import Iterable
 from datetime import datetime
-from typing import Iterable, Optional
 
 try:  # kira host: route through the host logging manager so records reach
     # data/log.log (plain std logging is filtered out by the host's
@@ -86,7 +86,7 @@ def extract_uid_code_names(statement: str) -> list[tuple[str, str]]:
     return pairs
 
 
-def _later_ts(a: Optional[datetime], b: Optional[datetime]) -> bool:
+def _later_ts(a: datetime | None, b: datetime | None) -> bool:
     """None-safe chronological comparison: None counts as the oldest.
 
     Missing/unparseable time values must not make the comparison raise TypeError: SQLite scalar MAX
@@ -117,7 +117,7 @@ def build_fact_code_alias_rows(
         List of alias rows (platform/user_id/name/last_seen/source) for db.alias_upsert to
         persist and AliasStore.apply_rows to sync in memory.
     """
-    by_key: dict[tuple[str, str, str], tuple[str, Optional[datetime]]] = {}
+    by_key: dict[tuple[str, str, str], tuple[str, datetime | None]] = {}
     for platform, statement, last_seen in sources:
         if not platform or not statement:
             continue
@@ -318,7 +318,7 @@ class AliasStore:
         db=None,
         *,
         variant_cap: int = 8,
-        stopwords: Optional[Iterable[str]] = None,
+        stopwords: Iterable[str] | None = None,
     ) -> None:
         """Args: when db is None only the apply_rows-driven in-memory view is available (for tests)."""
         self._db = db

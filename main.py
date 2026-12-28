@@ -50,16 +50,15 @@ import asyncio
 import itertools
 import json
 import math
+import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-
-from pydantic import ValidationError
 from pathlib import Path
-import time
-from typing import Any, Optional
+from typing import Any
 
 from fastapi import Body, HTTPException
+from pydantic import ValidationError
 
 from core.chat.message_elements import At, Reply, Text
 from core.plugin import (
@@ -74,14 +73,17 @@ from core.plugin import (
 from core.prompt_manager import Prompt
 
 from . import config_web, webui_store
-from .storage_transfer import StorageTransfer, guarded
 from .alias_store import build_alias_rows
 from .circuit_breaker import MemoryDBCircuitBreaker
 from .clients import FastLlmExit, KiraEmbeddingClient, KiraRerankClient
 from .config import CROSS_FIELD_VALIDATED_KEYS, LocalMemoryConfig
 from .contracts import PersonaCandidate
-from .db import MemoryDatabase, SQLiteMemoryDatabase, resolve_backend_name, sqlite_parse_ts
-from .time_labels import relative_time_precise
+from .db import (
+    MemoryDatabase,
+    SQLiteMemoryDatabase,
+    resolve_backend_name,
+    sqlite_parse_ts,
+)
 from .entity_edge import relation_statement_line
 from .envelope import (
     HISTORY_BATCH_SEPARATOR,
@@ -106,6 +108,8 @@ from .merge_agent import FactMergeAgent
 from .persona_service import LocalPersonaService
 from .recall_log import RecallLogWriter
 from .relation_backfill import BackfillController, RelationBackfill
+from .storage_transfer import StorageTransfer, guarded
+from .time_labels import relative_time_precise
 from .vector_ops import EmbeddingBackfillTask, EmbeddingService
 
 PLUGIN_ID = "kira-ai-plugin-noriflow-memory"
@@ -427,7 +431,7 @@ def _cfg_int(raw: dict, key: str, default: int) -> int:
         return default
 
 
-def _cfg_float(raw: dict, key: str, default: Optional[float]) -> Optional[float]:
+def _cfg_float(raw: dict, key: str, default: float | None) -> float | None:
     try:
         value = raw.get(key)
         if value in (None, ""):
@@ -472,7 +476,7 @@ def _cfg_time_label_mode(raw: dict) -> str:
     return value
 
 
-def _cfg_strlist(raw: dict, key: str, default: Optional[list[str]] = None) -> list[str]:
+def _cfg_strlist(raw: dict, key: str, default: list[str] | None = None) -> list[str]:
     value = raw.get(key)
     if not value:
         return list(default) if default else []
@@ -629,7 +633,7 @@ def _build_config(raw: dict) -> LocalMemoryConfig:
     )
 
 
-def _cross_field_fallback_keys(exc: "ValidationError") -> set:
+def _cross_field_fallback_keys(exc: ValidationError) -> set:
     """Collect the cross-field validation fallback keys from a ValidationError.
 
     The validator raises CrossFieldConfigError declaring the keys it governs
@@ -720,7 +724,7 @@ class _CachedLine:
     # quote reverse-lookup path (empty/None for bot lines)
     nickname: str = ""
     cardname: str = ""
-    timestamp: Optional[datetime] = None
+    timestamp: datetime | None = None
 
 
 # Retain batching sweep: fallback period (seconds) when the interval read
@@ -750,7 +754,7 @@ class _RetainState:
     # otherwise the newer batch would be merged as "old": its history window
     # (containing old-batch lines) would duplicate the batch content, and the
     # batch line order would be reversed.
-    _retain_first_ts: Optional[datetime] = None
+    _retain_first_ts: datetime | None = None
 
 
 class NoriflowMemoryPlugin(BasePlugin):
@@ -759,14 +763,14 @@ class NoriflowMemoryPlugin(BasePlugin):
     def __init__(self, ctx, cfg: dict):
         super().__init__(ctx, cfg)
         self._transfer = StorageTransfer(self)
-        self._db: Optional[MemoryDatabase] = None
-        self._memory_kernel: Optional[LocalMemoryKernel] = None
-        self._persona_service: Optional[LocalPersonaService] = None
-        self._backfill_task: Optional[EmbeddingBackfillTask] = None
-        self._merge_agent: Optional[FactMergeAgent] = None
-        self._config: Optional[LocalMemoryConfig] = None
-        self._fast_llm: Optional[FastLlmExit] = None
-        self._relation_controller: Optional[BackfillController] = None
+        self._db: MemoryDatabase | None = None
+        self._memory_kernel: LocalMemoryKernel | None = None
+        self._persona_service: LocalPersonaService | None = None
+        self._backfill_task: EmbeddingBackfillTask | None = None
+        self._merge_agent: FactMergeAgent | None = None
+        self._config: LocalMemoryConfig | None = None
+        self._fast_llm: FastLlmExit | None = None
+        self._relation_controller: BackfillController | None = None
         self._ready = False
         # Bot identity (persona name + the first message's self_id and its
         # adapter platform)
@@ -845,10 +849,10 @@ class NoriflowMemoryPlugin(BasePlugin):
         self._retain_handler_generation = 0
         # Idle-batch sweep coroutine handle (created in initialize /
         # cancelled in terminate)
-        self._retain_sweep_task: Optional[asyncio.Task] = None
+        self._retain_sweep_task: asyncio.Task | None = None
         self._retain_erasure_generation: dict[tuple[str, str], int] = {}
         self._retain_erasing_users: set[tuple[str, str]] = set()
-        self._retain_task_states: dict[asyncio.Task, tuple[str, Optional[_RetainState]]] = {}
+        self._retain_task_states: dict[asyncio.Task, tuple[str, _RetainState | None]] = {}
         self._retain_delete_retry: dict[str, datetime] = {}
 
     # ------------------------------------------------------------------
@@ -1003,8 +1007,8 @@ class NoriflowMemoryPlugin(BasePlugin):
         # (retain runs single-channel and raw facts pile up)
         fast_llm = self._probe_fast_llm()
         self._fast_llm = fast_llm
-        encoder: Optional[MemoryEncoder] = None
-        merge_agent: Optional[FactMergeAgent] = None
+        encoder: MemoryEncoder | None = None
+        merge_agent: FactMergeAgent | None = None
         if fast_llm is not None:
             encoder = MemoryEncoder(
                 llm=fast_llm,
@@ -1336,7 +1340,7 @@ class NoriflowMemoryPlugin(BasePlugin):
     #  Assembly helpers
     # ------------------------------------------------------------------
 
-    def _build_embedding_client(self) -> Optional[KiraEmbeddingClient]:
+    def _build_embedding_client(self) -> KiraEmbeddingClient | None:
         """embedding_model override -> default_embedding -> in-plugin adapter.
 
         embedding_model format is provider_id:model_id (consistent with the
@@ -1377,7 +1381,7 @@ class NoriflowMemoryPlugin(BasePlugin):
 
     def _build_rerank_client(
         self, config: LocalMemoryConfig
-    ) -> Optional[KiraRerankClient]:
+    ) -> KiraRerankClient | None:
         """default_rerank -> in-plugin adapter (returns None when not configured/disabled; pure vector order)."""
         if not config.rerank_enabled:
             return None
@@ -1475,7 +1479,7 @@ class NoriflowMemoryPlugin(BasePlugin):
             self._merge_agent.bot_id = bot_user_id
         logger.info("bot 平台 ID 已学习并传播: %s", bot_user_id)
 
-    def _probe_fast_llm(self) -> Optional[FastLlmExit]:
+    def _probe_fast_llm(self) -> FastLlmExit | None:
         """Probe fast LLM availability; return the exit instance if available, None otherwise."""
         try:
             client = self.ctx.get_default_fast_llm_client()
@@ -2681,7 +2685,7 @@ class NoriflowMemoryPlugin(BasePlugin):
         if not states:
             self._retain_inflight.pop(sid, None)
 
-    def _pending_snapshot_for_row(self, sid: str) -> Optional[_RetainState]:
+    def _pending_snapshot_for_row(self, sid: str) -> _RetainState | None:
         """Table-row snapshot = in-flight batches ∪ current pending (merged into one batch).
 
         Crash-recovery requirement: after a crash at any moment, the table
@@ -2847,7 +2851,7 @@ class NoriflowMemoryPlugin(BasePlugin):
             consumed.difference_update(delta_keys)
 
     async def _do_retain(
-        self, state: _RetainState, sid: str = "", delta_keys: Optional[set[str]] = None,
+        self, state: _RetainState, sid: str = "", delta_keys: set[str] | None = None,
         durable: bool = False,
     ) -> None:
         """Assemble the encoding input and write (Semaphore rate-limited).
@@ -3395,7 +3399,7 @@ class NoriflowMemoryPlugin(BasePlugin):
                 exc_info=True,
             )
 
-    async def _delete_retain_pending(self, sid: str, cutoff: Optional[datetime] = None) -> None:
+    async def _delete_retain_pending(self, sid: str, cutoff: datetime | None = None) -> None:
         """Delete the batching table row (conditional delete: only rows not newer than cutoff).
 
         cutoff = the snapshot row's write timestamp (in _retain_row_ts) taken
@@ -3615,7 +3619,7 @@ class NoriflowMemoryPlugin(BasePlugin):
             )
 
     @staticmethod
-    def _row_timestamp(row: Any) -> Optional[datetime]:
+    def _row_timestamp(row: Any) -> datetime | None:
         """The table row's updated_at as a datetime (PG returns datetime / SQLite returns an ISO string)."""
         try:
             value = row["updated_at"]
@@ -3648,7 +3652,7 @@ class NoriflowMemoryPlugin(BasePlugin):
         is_bot: bool = False,
         nickname: str = "",
         cardname: str = "",
-        timestamp: Optional[datetime] = None,
+        timestamp: datetime | None = None,
         *, replay: bool = False,
     ) -> None:
         """Append a line, preserving its position relative to delayed turn boundaries."""
@@ -3717,7 +3721,7 @@ class NoriflowMemoryPlugin(BasePlugin):
         return "".join(parts).strip()
 
     @staticmethod
-    def _to_datetime(ts: Any) -> Optional[datetime]:
+    def _to_datetime(ts: Any) -> datetime | None:
         """Timestamp -> datetime (seconds/milliseconds auto-detected; returns None for invalid input)."""
         if not ts:
             return None
@@ -3759,7 +3763,7 @@ class NoriflowMemoryPlugin(BasePlugin):
 
     async def _resolve_tool_name(
         self, session_id: str, name: str
-    ) -> tuple[Optional[tuple[str, str]], str]:
+    ) -> tuple[tuple[str, str] | None, str]:
         """Resolve a name to a unique (platform, uid) (reuses the entity-hit match mechanism).
 
         On ambiguity/miss, the second item is hint text for the model; the
@@ -3868,7 +3872,7 @@ class NoriflowMemoryPlugin(BasePlugin):
                 keys.add(f"{platform}:{raw_id}")
         return keys
 
-    def _session_whitelist_denial(self, event) -> Optional[str]:
+    def _session_whitelist_denial(self, event) -> str | None:
         """Session whitelist gate: allow when the triggering session matches.
 
         Complements the user whitelist: a caller passes when either the
@@ -3903,7 +3907,7 @@ class NoriflowMemoryPlugin(BasePlugin):
             return None
         return "权限不足：当前会话不在记忆工具白名单（allowed_sessions）内，无法调用该工具"
 
-    def _whitelist_denial(self, event, tool_name: str = "") -> Optional[str]:
+    def _whitelist_denial(self, event, tool_name: str = "") -> str | None:
         """Code-level whitelist gate for the proactive memory tools.
 
         Two complementary dimensions, either one allowing the call:
@@ -4232,7 +4236,7 @@ class NoriflowMemoryPlugin(BasePlugin):
         db = self._db
         if db is None:
             return "记忆功能未启用"
-        resolved: Optional[tuple[str, str]] = None
+        resolved: tuple[str, str] | None = None
         if name:
             if not sid:
                 return "错误：缺少会话定位，无法解析名字。"
@@ -5073,7 +5077,7 @@ class NoriflowMemoryPlugin(BasePlugin):
 
     def _retain_state_without_user(
         self, state: _RetainState, key: tuple[str, str]
-    ) -> Optional[_RetainState]:
+    ) -> _RetainState | None:
         """Redact one user's envelope lines from a batch.
 
         Returns None when no encodable line remains (e.g. a one-to-one DM

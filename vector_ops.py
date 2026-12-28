@@ -32,12 +32,12 @@ the cooldown fields on memory_kernel):
 
 from __future__ import annotations
 
-from core.logging_manager import get_logger
-
 import asyncio
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 import httpx
+
+from core.logging_manager import get_logger
 
 from .config import LocalMemoryConfig
 from .db import (
@@ -133,7 +133,7 @@ class EmbeddingService:
 
     def __init__(
         self,
-        client: Optional["KiraEmbeddingClient"],
+        client: KiraEmbeddingClient | None,
         dims: int = 1024,
     ) -> None:
         """Initialize.
@@ -198,7 +198,7 @@ class EmbeddingService:
             return None
         return self._validate(vec)
 
-    async def embed_batch(self, texts: list[str]) -> list[Optional[list[float]]]:
+    async def embed_batch(self, texts: list[str]) -> list[list[float] | None]:
         """Vectorize texts in batch (fail-open: on call failure the whole batch returns None placeholders).
 
         One embeddings request carries the whole batch (per retain turn the
@@ -215,7 +215,7 @@ class EmbeddingService:
         if self.client is None:
             return [None] * len(texts)
 
-        results: list[Optional[list[float]]] = [None] * len(texts)
+        results: list[list[float] | None] = [None] * len(texts)
         indexes = [i for i, t in enumerate(texts) if t.strip()]
         if not indexes:
             return results

@@ -317,15 +317,14 @@ async def _copy_table(
     col_sql = ", ".join(cols or [])
     for start in range(0, len(converted), batch_size):
         batch = converted[start : start + batch_size]
-        async with sdb.pool.acquire() as conn:
-            async with conn.transaction():
-                for row in batch:
-                    values = [row[c] for c in cols]
-                    await conn.execute(
-                        f"INSERT INTO {name} ({col_sql}) "
-                        f"VALUES ({placeholders})",
-                        *values,
-                    )
+        async with sdb.pool.acquire() as conn, conn.transaction():
+            for row in batch:
+                values = [row[c] for c in cols]
+                await conn.execute(
+                    f"INSERT INTO {name} ({col_sql}) "
+                    f"VALUES ({placeholders})",
+                    *values,
+                )
     return len(converted), skipped, id_map
 
 

@@ -26,8 +26,6 @@ import sys
 import time
 from pathlib import Path
 
-import asyncpg
-
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = "/data/KiraAI/data/config/plugins/kira-ai-plugin-noriflow-memory.json"
 
