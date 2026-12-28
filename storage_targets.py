@@ -20,6 +20,12 @@ def pg_address(dsn):
     """Allow only a network DSN and standard TLS modes from the web form."""
     url = urlsplit(dsn)
     name = unquote(url.path[1:])
+    # Python 3.10 rejects an empty query under strict parsing.
+    options = (
+        parse_qsl(url.query, keep_blank_values=True, strict_parsing=True)
+        if url.query
+        else []
+    )
     if (
         url.scheme not in ("postgresql", "postgres")
         or not url.hostname
@@ -36,9 +42,7 @@ def pg_address(dsn):
             k != "sslmode"
             or v
             not in {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
-            for k, v in parse_qsl(
-                url.query, keep_blank_values=True, strict_parsing=True
-            )
+            for k, v in options
         )
     ):
         raise TransferError(

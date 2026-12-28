@@ -186,6 +186,15 @@ class PublicationTests(unittest.TestCase):
                         targets.sqlite_check(pub.old)[0]["counts"][copier.SUMMARY], 0
                     )
 
+    def test_pg_address_with_and_without_options(self):
+        base = "postgresql://user@server/database"
+        for suffix in ("", "?sslmode=require"):
+            self.assertEqual(targets.pg_address(base + suffix), "database")
+        with self.assertRaises(targets.TransferError):
+            targets.pg_address(base + "?sslmode=")
+        with self.assertRaises(ValueError):
+            targets.pg_address(base + "?sslmode")
+
     def test_invalid_target(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "bad.sqlite3"
