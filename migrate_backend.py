@@ -51,6 +51,7 @@ import asyncio
 import importlib.util
 import json
 import logging
+import sqlite3
 import struct
 import sys
 import types
@@ -105,19 +106,20 @@ def _load(mod_name: str):
 _TS_KEYS = frozenset({
     "occurred_at", "written_at", "updated_at", "created_at",
     "last_evidence_at", "demoted_at", "contradicted_at", "superseded_at",
-    "first_seen", "last_seen",
+    "first_seen", "last_seen", "archived_at", "last_recall_at",
 })
 _JSON_KEYS = frozenset({
     "participants", "related_user_ids", "evidence_keys", "source_fact_ids",
 })
-_INT_KEYS = frozenset({"summarized", "extracted_flag"})
+_INT_KEYS = frozenset({"summarized", "archived"})
 
 _TABLES: list[dict] = [
     {
         "name": "memory_chat_summary",
         "cols": "id, document_id, kind, platform, session_id, group_id, "
                 "user_id, participants, content, occurred_at, written_at, "
-                "embedding::text AS embedding, summarized, search_text",
+                "embedding::text AS embedding, summarized, search_text, "
+                "archived, archived_at, last_recall_at, recall_count",
         "fts": True,
         "unique_key": ("document_id",),
     },
@@ -659,6 +661,48 @@ async def _run_migration(
         await sdb.close()
 
 
+async def _preview_only(pg, target, path: Path, force: bool) -> int:
+    """Read the target without opening the writable backend or running DDL."""
+    pending = {}
+    marker = None
+
+    def inspect_rows(conn, tables):
+        nonlocal marker
+        if "_memory_local_kv" in tables:
+            marker = conn.execute(
+                "SELECT value FROM _memory_local_kv WHERE key=?", (_MARKER_KEY,)
+            ).fetchone()
+        if "memory_retain_pending" in tables:
+            pending.update(conn.execute("SELECT session_key, payload FROM memory_retain_pending"))
+
+    meta, _ = await asyncio.to_thread(target.sqlite_check, path.absolute(), inspect_rows=inspect_rows)
+    if marker and marker[0] and not force:
+        print("ERROR: 目标库已有迁移标记，禁止重复迁移。")
+        return 2
+    print("== 迁移预检 ==")
+    async with pg.transaction(isolation="repeatable_read", readonly=True):
+        for name, count in meta["counts"].items():
+            if name == "memory_retain_pending":
+                rows = []
+                if await pg.fetchval("SELECT to_regclass('memory_retain_pending')"):
+                    rows = await pg.fetch("SELECT session_key,payload FROM memory_retain_pending")
+                for row in rows:
+                    payload = json.loads(row["payload"])
+                    old = pending.get(row["session_key"])
+                    if not isinstance(payload, dict) or (old is not None and json.loads(old) != payload):
+                        print("ERROR: 待整理快照无效或冲突，禁止覆盖。")
+                        return 2
+                source_count = len(rows)
+            else:
+                source_count = await pg.fetchval(f"SELECT count(*) FROM {name}")
+            print(f"  {name}: pg={source_count} target={count}")
+    print("dry-run：未写入。")
+    if not force and any(n for k, n in meta["counts"].items() if k != "_memory_local_kv"):
+        print("ERROR: 目标库已有数据，默认禁止合并。")
+        return 2
+    return 0
+
+
 async def main_async(args: argparse.Namespace) -> int:
     import asyncpg
 
@@ -677,18 +721,32 @@ async def main_async(args: argparse.Namespace) -> int:
         print("ERROR: 未指定 --sqlite-path 且配置中 sqlite_path 为空")
         return 2
 
+    target = _load("storage_targets")
+    copier = importlib.import_module("noriflow_memory_pkg.storage_copy")
     pg = await asyncpg.connect(dsn)
-    sdb = db_pkg.create_backend(
-        config_mod.LocalMemoryConfig(
-            storage_backend="sqlite", sqlite_path=sqlite_path
+    sdb = None
+    try:
+        try:
+            await copier.check_schema(pg, True, legacy_cli=True)
+            if args.dry_run:
+                return await _preview_only(pg, target, Path(sqlite_path), args.force)
+        except target.TransferError as exc:
+            print("ERROR: 预检未通过，未写入目标库。", exc)
+            return 2
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            print("ERROR: 预检未通过，未写入目标库。", type(exc).__name__)
+            return 2
+        sdb = db_pkg.create_backend(
+            config_mod.LocalMemoryConfig(storage_backend="sqlite", sqlite_path=sqlite_path)
         )
-    )
-    await sdb.connect()
-    await sdb.apply_migrations(PLUGIN_DIR / "migrations_sqlite")
-    return await _run_migration(
-        pg, sdb, force=args.force, dry_run=args.dry_run,
-        batch_size=args.batch_size,
-    )
+        await sdb.connect()
+        await sdb.apply_migrations(PLUGIN_DIR / "migrations_sqlite")
+        return await _run_migration(pg, sdb, force=args.force, batch_size=args.batch_size)
+    finally:
+        if not pg.is_closed():
+            await pg.close()
+        if sdb is not None:
+            await sdb.close()
 
 
 def main() -> int:

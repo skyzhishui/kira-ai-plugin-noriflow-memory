@@ -21,9 +21,11 @@ Differences from the upstream nori version (KiraAI host semantics):
 
 from __future__ import annotations
 
+import hmac
 import json
 import math
 import re
+import secrets
 import types
 from typing import TYPE_CHECKING, Any, Literal, Union, get_args, get_origin
 
@@ -285,6 +287,15 @@ def unmask_values(new: dict, current: dict) -> dict:
     return out
 
 
+_REVISION_KEY = secrets.token_bytes(32)
+
+
+def revision(host_values: dict) -> str:
+    """Bind a settings page to the full saved state, including masked fields."""
+    raw = json.dumps(host_values, sort_keys=True, separators=(",", ":")).encode()
+    return hmac.digest(_REVISION_KEY, raw, "sha256").hex()
+
+
 def build_payload(host_values: dict) -> dict:
     """Assemble the data section of GET /memory/config (schema + groups + masked current values)."""
     schema = config_schema()
@@ -298,6 +309,7 @@ def build_payload(host_values: dict) -> dict:
         ],
         "schema": schema,
         "values": mask_values(values),
+        "revision": revision(host_values),
     }
 
 

@@ -311,7 +311,10 @@ def test_migration_015_materializes_tsv() -> None:
     ).read_text(encoding="utf-8")
     assert "GENERATED ALWAYS AS (to_tsvector('simple', search_text)) STORED" in sql
     assert "USING GIN (tsv)" in sql
-    assert "DROP INDEX IF EXISTS idx_mcs_fts" in sql
+    assert "i.indrelid = 'memory_chat_summary'::regclass" in sql
+    assert "c.relname = 'idx_mcs_fts'" in sql
+    assert "format('DROP INDEX %I.%I', target_schema, 'idx_mcs_fts')" in sql
+    assert "DROP INDEX IF EXISTS idx_mcs_fts" not in sql
     print("PASS test_migration_015_materializes_tsv")
 
 

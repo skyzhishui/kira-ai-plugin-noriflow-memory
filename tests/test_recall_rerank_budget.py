@@ -699,6 +699,24 @@ async def test_rerank_window_expiry_retries() -> None:
     assert kernel._rerank_cooldown_warned is False  # expiry reset the flag
 
 
+async def test_cooldown_keeps_candidates_for_dedup() -> None:
+    # With reranking unavailable, the tail must still fill the quota after dedup.
+    rows = [_row(str(i), 1.0 - i * 0.01) for i in range(12)]
+    for row in rows[:10]:
+        row["embedding"] = [1.0, 0.0, 0.0]
+    rows[10]["embedding"] = [0.0, 1.0, 0.0]
+    rows[11]["embedding"] = [0.0, 0.0, 1.0]
+    rerank = _ListRerank([])
+    kernel = _kernel(
+        _RecallDB(rows), rerank=rerank, rerank_candidates=4,
+        dedup_similarity_threshold=0.95, recall_relevance_threshold=0.0,
+    )
+    kernel._rerank_down_until = time.monotonic() + 60.0
+    items = await kernel.search(query="Q", top_k=3, session_id="s1")
+    assert [item.id for item in items] == ["0", "10", "11"]
+    assert rerank.calls == 0
+
+
 async def test_cooldown_skip_does_not_set_absolute_score() -> None:
     # Hybrid rows carry rrf; while rerank is cooling, score_is_absolute must
     # stay False so the RRF-scale threshold is skipped. If the skip branch
@@ -1288,6 +1306,7 @@ async def _run_async_tests() -> None:
     await test_embed_non_network_error_does_not_cool()
     await test_embed_window_expires_and_rewarns()
     await test_rerank_window_expiry_retries()
+    await test_cooldown_keeps_candidates_for_dedup()
     await test_cooldown_skip_does_not_set_absolute_score()
     await test_zero_cooldown_never_disables_or_warns_cooling()
     await test_hot_disable_clears_existing_cooldowns()

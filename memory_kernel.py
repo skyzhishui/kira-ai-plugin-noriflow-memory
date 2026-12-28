@@ -2716,7 +2716,7 @@ class LocalMemoryKernel:
                 between a DM with a user and a group chat).
 
         Returns:
-            Dict rows (document_id / session_id / content / occurred_at).
+            Dict rows (document_id / session_id / platform / group_id / content / occurred_at).
         """
         rows = await self._guarded_call(
             lambda: self.db.fetch_recent_cross_session_summaries(

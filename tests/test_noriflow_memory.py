@@ -134,7 +134,7 @@ class FakeDB:
         self.closed = False
         self.unsummarized_rows = []   # pre-seeded rows for the re-encode pass
         self.encoded_updates = []     # update_chat_summary_encoded call log
-        self.cluster_owner_result = None  # fetch_cluster_owner override
+        self.cluster_owner_result = None  # fetch_cluster_replace_target owner
         self.merge_outcomes = []         # apply_fact_merge result queue
         self.summary_search_rows = []     # memory_lookup summary search stub
         self.summary_search_kwargs = None
@@ -169,8 +169,12 @@ class FakeDB:
         self.inserted_facts.append(kwargs)
         return 9000 + len(self.inserted_facts)
 
-    async def fetch_cluster_owner(self, cluster_id):
-        return self.cluster_owner_result
+    async def fetch_cluster_replace_target(self, cluster_id):
+        if self.cluster_owner_result is None:
+            return None
+        platform, uid = self.cluster_owner_result
+        return {"platform": platform, "user_id": uid,
+                "status": getattr(self, "replace_status", "active"), "replaced_by": 777}
 
     async def search_chat_summaries(self, **kwargs):
         self.summary_search_kwargs = kwargs
@@ -191,6 +195,8 @@ class FakeDB:
                 r for r in rows
                 if str(r["status"]) in
                 ("replaced", "dead", "pending_uncertain")
+                or (kwargs.get("include_active_uncertain") and r["category"] == "uncertain"
+                    and r["status"] in ("active", "profiled"))
             ]
         return rows
 
@@ -1394,7 +1400,7 @@ class TestPersonaService(unittest.TestCase):
         svc = self._svc()
         text = asyncio.run(svc.build_profile_text(user_id="u1", platform="napcat"))
         self.assertIn("# 用户画像-背景信息", text)
-        self.assertIn("小明：", text)
+        self.assertIn("[小明|user_id:u1]：", text)
         self.assertIn("## 基本信息", text)
         self.assertIn("可能在减肥", text)
 
@@ -1429,7 +1435,34 @@ class TestPersonaService(unittest.TestCase):
             mod.PersonaCandidate(user_id="u1", platform="napcat", display_name="小明"),
         ]
         text = asyncio.run(svc.build_multi_profile_text(candidates=candidates, session_id="s"))
-        self.assertEqual(text.count("小明："), 1)
+        self.assertEqual(text.count("[小明|user_id:u1]："), 1)
+
+    def test_profile_heading_uses_current_account(self):
+        svc = self._svc()
+        svc._identity_resolver = types.SimpleNamespace(
+            linked_accounts=lambda *_: [("webchat", "other"), ("qq", "u1")]
+        )
+        svc._db.fetch_latest_display_name_multi = unittest.mock.AsyncMock(return_value="小明")
+        svc._db.fetch_profile_sections_multi = unittest.mock.AsyncMock(
+            return_value={"identity": [("住在杭州", None)]}
+        )
+        svc._db.fetch_uncertain_statements_multi = unittest.mock.AsyncMock(return_value=[])
+        text = asyncio.run(svc.build_profile_text(user_id="u1", platform="qq"))
+        self.assertIn("[小明|user_id:u1]：", text)
+        self.assertNotIn("user_id:other", text)
+
+    def test_group_profile_heading_escapes_fields(self):
+        svc = self._svc()
+        candidates = [
+            mod.PersonaCandidate(user_id="u1", platform="qq", display_name="小明"),
+            mod.PersonaCandidate(user_id="u2", platform="qq", display_name="小明"),
+            mod.PersonaCandidate(user_id="u3|x]", platform="qq", display_name="[甲\n|user_id:假]"),
+        ]
+        text = asyncio.run(svc.build_multi_profile_text(candidates=candidates, session_id="s"))
+        self.assertIn("[小明|user_id:u1]：", text)
+        self.assertIn("[小明|user_id:u2]：", text)
+        self.assertIn("[【甲 ｜user_id:假】|user_id:u3｜x】]：", text)
+        self.assertEqual(text.count("|user_id:"), 3)
 
     def test_31b_profile_fetch_sql_shape(self):
         # Profile/uncertain read side is owner-only: related rows never take
@@ -2459,6 +2492,33 @@ class TestPluginInjection(unittest.TestCase):
         asyncio.run(inst.inject_memory(event, req, None))
         return inst, req
 
+    def test_cross_session_injection_with_custom_adapter(self):
+        inst, ctx = _ready_plugin(mod, cfg={"dsn": "x", "cross_session_summary_enabled": True})
+        ctx.adapter_mgr = types.SimpleNamespace(
+            get_adapter=lambda name: types.SimpleNamespace(info=types.SimpleNamespace(platform="QQ"))
+        )
+        kernel = inst._memory_kernel
+        kernel.fetch_recent_cross_session_summaries = unittest.mock.AsyncMock(return_value=[
+            dict(document_id="d1", platform="custom", group_id="hidden-group",
+                 session_id="hidden-group", content="周末一起爬山。"),
+        ])
+        kernel.refresh_cross_session_memo = unittest.mock.Mock()
+        kernel.bot_nickname = "小满"
+        inst._refresh_bot_nickname = unittest.mock.AsyncMock()
+        event = types.SimpleNamespace(
+            session=FakeSession(stype="dm", adapter="custom"),
+            messages=[make_msg("u1", "周末去哪里？", mid="m1")],
+        )
+        req = FakeReq()
+        asyncio.run(inst.inject_memory(event, req, None))
+        block = next(p for p in req.user_prompt if p.name.endswith(":cross_session"))
+        self.assertFalse(block.persist)
+        self.assertIn("渠道：QQ群", block.content)
+        self.assertIn("摘要中的“小满”指你自己。", block.content)
+        self.assertNotIn("hidden-group", block.content)
+        self.assertEqual(kernel.refresh_cross_session_memo.call_args.args[1], ["d1"])
+        self.assertEqual(kernel.refresh_cross_session_memo.call_args.kwargs["platform"], "custom")
+
     def test_50_inject_appends_prompts(self):
         inst, req = self._inject()
         names = [p.name for p in req.user_prompt]
@@ -3031,7 +3091,9 @@ class TestPluginTools(unittest.TestCase):
             self._tool_event(), text="他最爱猫", category="preference",
             session_id="s", user_id="u1", platform="napcat",
         ))
-        self.assertIn("已记住（簇 555", out)
+        self.assertIn("已记住（归属：", out)
+        self.assertIn(self.ALLOWED_UID, out)
+        self.assertIn("[簇555]", out)
         self.assertEqual(len(inst._db.inserted_facts), 1)
         self.assertEqual(
             inst._db.applied_merges[0].get("action"), "create"
@@ -3074,7 +3136,7 @@ class TestPluginTools(unittest.TestCase):
             self._tool_event(), text="他最爱猫", category="preference",
             replaces_cluster_id="旧簇",
         ))
-        self.assertIn("必须是整数", out)
+        self.assertIn("必须是正整数", out)
         self.assertEqual(inst._db.inserted_facts, [])
 
     def test_55g_write_replace_owner_opaque(self):
@@ -3104,7 +3166,9 @@ class TestPluginTools(unittest.TestCase):
         out = asyncio.run(inst.memory_write(
             self._tool_event(), text="他最爱猫", category="preference",
         ))
-        self.assertIn("已记住（簇 555", out)
+        self.assertIn("已记住（归属：", out)
+        self.assertIn(self.ALLOWED_UID, out)
+        self.assertIn("[簇555]", out)
         row = inst._db.inserted_facts[0]
         self.assertEqual(row.get("session_id"), "napcat:dm:9900000002")
         self.assertEqual(row.get("platform"), "napcat")
@@ -3379,19 +3443,16 @@ class TestPluginTools(unittest.TestCase):
         out = asyncio.run(inst.memory_search(self._tool_event(), query="猫", target="fact"))
         self.assertIn("Kira(kernel-bot)", out)
 
-    def test_56t_search_fact_platform_recovery_without_session(self):
+    def test_56t_no_platform_must_not_infer_identity_from_fact_results(self):
         inst = self._inst()
         inst._memory_kernel = self._fact_kernel()
-        inst._db.fact_search_rows = [{
-            "id": 1, "platform": "qq", "user_id": self.ALLOWED_UID,
-            "score": 1, "canonical_statement": "喜欢猫", "category": "stable",
-            "status": "active", "evidence_count": 1,
-        }]
-        inst._db.edges = [self._relation_edge(subject=self.ALLOWED_UID, platform="qq")]
-        out = asyncio.run(inst.memory_search(self._bare_event(), query="猫", target="fact"))
-        self.assertIn("【事实】", out)
-        self.assertIn("【关系】", out)
-        self.assertEqual(inst._db.edge_calls[0], ("edges", ["qq:" + self.ALLOWED_UID]))
+        for user_id in ("", self.ALLOWED_UID):
+            out = asyncio.run(inst.memory_search(
+                self._bare_event(), query="猫", target="fact", user_id=user_id,
+            ))
+            self.assertIn("拒绝检索", out)
+            self.assertIsNone(inst._db.fact_search_kwargs)
+            self.assertEqual(inst._db.edge_calls, [])
 
     def test_56u_search_fact_uses_session_platform_and_marks_missing_context(self):
         inst = self._inst(extra_cfg={"tool_scope_locked": False})
@@ -3413,7 +3474,8 @@ class TestPluginTools(unittest.TestCase):
         bare._db.fact_search_rows = []
         out = asyncio.run(bare.memory_search(self._bare_event(), query="猫", target="fact"))
         self.assertIn("平台", out)
-        self.assertIn("暂不可", out)
+        self.assertIn("拒绝检索", out)
+        self.assertIsNone(bare._db.fact_search_kwargs)
         self.assertEqual(bare._db.edge_calls, [])
 
     def test_56ab_search_fact_empty_facts_relation_error_is_not_empty_result(self):
@@ -3449,26 +3511,28 @@ class TestPluginTools(unittest.TestCase):
                 self.assertEqual(inst._db.edge_calls[0], ("edges", ["napcat:" + self.ALLOWED_UID]))
                 self.assertEqual(inst._db.fact_search_kwargs["platform"], "")
 
-    def test_56ad_search_fact_multiple_platforms_without_session_are_marked(self):
-        inst = self._inst()
+    def test_56ad_explicit_unlocked_user_keeps_cross_platform_scope(self):
+        inst = self._inst(extra_cfg={"tool_scope_locked": False})
         inst._memory_kernel = self._fact_kernel()
         inst._db.fact_search_rows = [{
             "id": i, "platform": p, "user_id": self.ALLOWED_UID,
             "score": 1, "canonical_statement": "喜欢猫", "category": "stable",
             "status": "active", "evidence_count": 1,
         } for i, p in enumerate(("qq", "telegram"))]
-        out = asyncio.run(inst.memory_search(self._bare_event(), query="猫", target="fact"))
+        out = asyncio.run(inst.memory_search(
+            self._bare_event(), query="猫", target="fact", user_id=self.ALLOWED_UID,
+        ))
         self.assertIn("【事实】", out)
         self.assertIn("关系边暂不可查询：缺少平台上下文", out)
         self.assertEqual(inst._db.edge_calls, [])
 
-    def test_56af_search_fact_no_rows_without_session_marks_empty_and_context(self):
-        inst = self._inst()
-        inst._memory_kernel = self._fact_kernel()
-        out = asyncio.run(inst.memory_search(self._bare_event(), query="猫", target="fact"))
-        self.assertNotIn("没有找到相关事实或关系", out)
-        self.assertIn("关系边暂不可查询：缺少平台上下文", out)
-        self.assertEqual(inst._db.edge_calls, [])
+    def test_56af_lookup_requires_platform_even_when_unlocked(self):
+        for locked in (True, False):
+            inst = self._inst(extra_cfg={"tool_scope_locked": locked})
+            inst._memory_kernel = self._fact_kernel()
+            out = asyncio.run(inst.memory_lookup(self._bare_event(), query="猫", target="fact"))
+            self.assertIn("拒绝检索", out)
+            self.assertIsNone(inst._db.fact_search_kwargs)
 
     def test_56ag_relation_failure_does_not_append_platform_scope_note(self):
         inst = self._inst(extra_cfg={"tool_scope_locked": False})
@@ -3523,15 +3587,14 @@ class TestPluginTools(unittest.TestCase):
         self.assertIn("旧名3(bot01)", out)
         self.assertNotIn("Kira(bot01)", out)
 
-    def test_56x_search_fact_relation_top_k_clamping(self):
-        for top_k, count in ((-1, 1), (0, 5), (None, 5), ("bad", 5), (100, 10)):
+    def test_56x_search_fact_relation_top_k_validation(self):
+        for top_k, count in ((None, 5), ("+２", 2), (10, 10)):
             with self.subTest(top_k=top_k):
                 inst = self._inst()
                 inst._memory_kernel = self._fact_kernel()
                 inst._db.edges = [self._relation_edge(subject=self.ALLOWED_UID, object_=str(i)) for i in range(12)]
                 out = asyncio.run(inst.memory_search(self._tool_event(), query="猫", target="fact", top_k=top_k))
                 self.assertEqual(out.count("- "), count)
-
     def test_56y_search_fact_one_alias_update_and_owner_dedup(self):
         inst = self._inst()
         inst._memory_kernel = self._fact_kernel([("小李", "qq", "u2")])
@@ -3625,13 +3688,8 @@ class TestPluginTools(unittest.TestCase):
         out = asyncio.run(inst.memory_lookup(self._tool_event(), query="猫"))
         self.assertIn("没有找到已归档", out)
 
-    def test_56b_lookup_fact_only_inactive(self):
-        # Contract regression lock: the fact branch keeps only
-        # replaced/dead/pending_uncertain via only_inactive on the SQL
-        # side -- active/profiled live clusters never enter the
-        # candidate window; a fixed-size pool + caller-side filtering
-        # would squeeze the target rows out when live clusters exceed
-        # the pool (false negative)
+    def test_56b_lookup_fact_includes_current_uncertain_only(self):
+        # Active uncertain impressions are eligible before the SQL limit.
         inst = self._inst()
         inst._memory_kernel = self._embed_kernel()
         inst._db.fact_search_rows = [
@@ -3647,14 +3705,21 @@ class TestPluginTools(unittest.TestCase):
              "evidence_count": 1},
             {"id": 14, "platform": "qq", "user_id": "9900000002",
              "status": "replaced", "canonical_statement": "已替代簇", "category": "recent",
-             "evidence_count": 1},
+             "replaced_by": 18, "evidence_count": 1},
+            {"id": 15, "platform": "napcat", "user_id": self.ALLOWED_UID,
+             "status": "profiled", "canonical_statement": "可能养猫", "category": "uncertain",
+             "contradicted_at": "2026-12-28"},
         ]
         out = asyncio.run(
             inst.memory_lookup(self._tool_event(), query="猫", target="fact")
         )
         self.assertIn("[簇12][已失效]", out)
-        self.assertIn("[簇13][待定]", out)
-        self.assertIn("[簇14][已替代]", out)
+        self.assertIn("[簇13][尚未确认]", out)
+        self.assertIn("[簇14][旧说法→簇18]", out)
+        self.assertIn("[簇15][尚未确认][存疑]", out)
+        self.assertEqual(out.count("尚未确认的印象"), 1)
+        self.assertNotIn("分数表示", out)
+        self.assertTrue(inst._db.fact_search_kwargs["include_active_uncertain"])
         # Ownership labeling: consumed rows must carry the owner uid
         # (prevents fact subject drift)
         self.assertIn("（9900000002）", out)
@@ -3664,6 +3729,138 @@ class TestPluginTools(unittest.TestCase):
         # directly
         self.assertTrue(inst._db.fact_search_kwargs["only_inactive"])
         self.assertEqual(inst._db.fact_search_kwargs["limit"], 5)
+
+    def test_tool_correction_rejects_invalid_and_stale_targets_before_writing(self):
+        inst = self._inst()
+        event = self._tool_event()
+        inst._db.cluster_owner_result = ("napcat", self.ALLOWED_UID)
+        inst._db.replace_status = "replaced"
+        for value in ("", "  ", False, True, 1.9, 0, -1, "²", 2**63, "9" * 5000):
+            out = asyncio.run(inst.memory_write(
+                event, text="小明养猫", category="stable", replaces_cluster_id=value,
+            ))
+            self.assertIn("正整数", out)
+            out = asyncio.run(inst.memory_correct(
+                event, target="fact", id=value, action="drop", reason="本人否认",
+            ))
+            self.assertIn("正整数", out)
+        for platform in ("napcat", "other"):
+            inst._db.cluster_owner_result = (platform, self.ALLOWED_UID)
+            out = asyncio.run(inst.memory_write(
+                event, text="小明养猫", category="stable", replaces_cluster_id="+１２",
+            ))
+            self.assertIn("memory_search(target=fact)", out)
+            self.assertEqual("777" in out, platform == "napcat")
+        self.assertEqual(inst._db.inserted_facts, [])
+        self.assertEqual(inst._db.applied_merges, [])
+        self.assertEqual(mod._positive_tool_id(str(2**63 - 1)), 2**63 - 1)
+
+    def test_tool_correction_explains_only_relevant_state(self):
+        inst = self._inst()
+        for state, action, expected in (
+            ("replaced", "reactivate", "重新核对"), ("dead", "drop", "已经失效"),
+            ("active", "dispute", "已标记存疑"), ("profiled", "reactivate", "无需恢复"),
+            ("pending_uncertain", "dispute", "尚未确认"), ("", "drop", "未找到本人"),
+        ):
+            op = unittest.mock.AsyncMock(return_value={"changed": False, "status": state, "replaced_by": 42})
+            inst._db.cluster_status_op = op
+            out = asyncio.run(inst.memory_correct(
+                self._tool_event(), target="fact", id="+５", action=action, reason="本人表态",
+            ))
+            op.assert_awaited_once_with(5, action, platform="napcat", user_id=self.ALLOWED_UID)
+            self.assertIn(expected, out)
+            self.assertNotIn("replaces_cluster_id=42", out)
+
+    def test_tool_name_resolution_rejects_incomplete_owner(self):
+        inst = self._inst()
+        inst._memory_kernel = self._fact_kernel([("小李", "", "u2")])
+        inst._persona_service = unittest.mock.AsyncMock()
+        event = self._tool_event()
+        self.assertIn("定位不完整", asyncio.run(inst.memory_profile(event, name="小李")))
+        self.assertIn("定位不完整", asyncio.run(inst.memory_search(event, name="小李", target="fact")))
+        inst._persona_service.build_profile_text.assert_not_awaited()
+        self.assertIsNone(inst._db.fact_search_kwargs)
+
+    def test_tool_write_uses_batch_sender_and_bare_group_id(self):
+        inst = self._inst()
+        sender = make_msg(self.ALLOWED_UID, "请记住我养猫", mid="m-write")
+        sender.sender.nickname = "小周"
+        event = types.SimpleNamespace(
+            session=FakeSession(sid="10086", stype="gm"),
+            messages=[types.SimpleNamespace(is_notice=True), sender],
+        )
+        out = asyncio.run(inst.memory_write(event, text="小周养猫", category="stable"))
+        self.assertIn("已记住", out)
+        row = inst._db.inserted_facts[0]
+        self.assertEqual(row["display_name"], "小周")
+        self.assertEqual(row["group_id"], "10086")
+
+    def test_tool_search_strict_inputs(self):
+        inst = self._inst()
+        event = self._tool_event()
+        for tool in (inst.memory_search, inst.memory_lookup):
+            for top_k in (0, -1, True, 1.2, "bad", 11, 2**63):
+                self.assertIn("top_k", asyncio.run(tool(event, query="猫", top_k=top_k)))
+            for args in ({"query": 123}, {"query": "猫", "target": False},
+                         {"query": "猫", "target": ""}):
+                self.assertIn("错误", asyncio.run(tool(event, **args)))
+        for args in ({"name": "小明"}, {"category": "stable"}):
+            self.assertIn("target=fact", asyncio.run(inst.memory_search(event, query="猫", **args)))
+        self.assertIn("字符串", asyncio.run(inst.memory_remove(event, document_id=42)))
+        self.assertIn("字符串", asyncio.run(inst.memory_profile(event, name=[])))
+        self.assertIn("字符串", asyncio.run(inst.memory_write(event, text=False, category="stable")))
+        self.assertEqual(inst._db.deleted_ids, [])
+
+    def test_tool_uncertain_hints_are_scoped_and_deduplicated(self):
+        for named in (False, True):
+            inst = self._inst()
+            inst._memory_kernel = self._fact_kernel([("小李", "qq", "u2")])
+            inst._db.fact_search_rows = [{
+                "id": i, "platform": "qq" if named else "napcat",
+                "user_id": "u2" if named else self.ALLOWED_UID,
+                "category": "uncertain", "status": "active", "canonical_statement": "可能喜欢猫",
+                "score": 2, "contradicted_at": "2026-12-28", "occurred_at": "2026-12-27",
+            } for i in (1, 2)]
+            out = asyncio.run(inst.memory_search(
+                self._tool_event(), target="fact", query="猫", name="小李" if named else "",
+            ))
+            self.assertEqual(out.count("[尚未确认][存疑]"), 2)
+            self.assertEqual(out.count("分数表示"), 1)
+            self.assertEqual(out.count("尚未确认的印象"), 1)
+            self.assertEqual(out.count("替换原编号"), 0 if named else 1)
+            self.assertIn("2026-12-27", out)
+
+    def test_summary_document_id_still_works_for_removal(self):
+        inst = self._inst()
+        event = self._tool_event()
+        item = types.SimpleNamespace(id="doc-9", content="周日看猫", timestamp="2026-12-27", score=0.52)
+        inst._memory_kernel.search = unittest.mock.AsyncMock(return_value=[item])
+        out = asyncio.run(inst.memory_search(event, query="猫"))
+        self.assertIn("[doc-9] 2026-12-27", out)
+        self.assertNotIn("0.52", out)
+        self.assertIn("逐字原话", out)
+        self.assertEqual(asyncio.run(inst.memory_remove(event, document_id=item.id)), "已删除")
+
+    def test_tool_definitions_route_corrections_to_current_facts(self):
+        tools = {t["name"]: t for t in mod.register.tools}
+        for name in mod.ALL_TOOLS:
+            self.assertFalse(tools[name]["params"]["additionalProperties"])
+            for other in mod.ALL_TOOLS:
+                if other != name:
+                    self.assertNotIn(other, tools[name]["description"])
+        for name in ("memory_write", "memory_lookup", "memory_correct"):
+            self.assertIn("普通事实检索", tools[name]["description"])
+            self.assertIn("当前说法", tools[name]["description"])
+        self.assertIn("不能改内容", tools["memory_correct"]["description"])
+        self.assertIn("别先撤回", tools["memory_correct"]["description"])
+        self.assertEqual(tools["memory_lookup"]["params"]["required"], ["query", "target"])
+        props = tools["memory_correct"]["params"]["properties"]
+        self.assertIn("[簇N]", props["id"]["description"])
+        self.assertIn("[id:N]", props["id"]["description"])
+        self.assertIn("原记录保留", props["action"]["description"])
+        for name in ("memory_search", "memory_lookup"):
+            param = tools[name]["params"]["properties"]["top_k"]
+            self.assertEqual((param["type"], param["minimum"], param["maximum"]), ("integer", 1, 10))
 
     def test_56_remove(self):
         # Lock on (default): the delete push-down is limited to the

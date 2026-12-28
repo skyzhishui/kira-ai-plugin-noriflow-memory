@@ -522,8 +522,13 @@ class MemoryBackend(ABC):
         active/profiled by default, include_inactive opens tombstones)."""
 
     @abstractmethod
+    async def fetch_cluster_replace_target(self, cluster_id: int) -> dict | None:
+        """Fetch owner, status and immediate successor in one read before a correction."""
+
     async def fetch_cluster_owner(self, cluster_id: int) -> tuple[str, str] | None:
-        """Owner of a cluster (memory_write replace-target scope check)."""
+        """Return the owner pair for callers that only need attribution."""
+        row = await self.fetch_cluster_replace_target(cluster_id)
+        return (row["platform"], row["user_id"]) if row else None
 
     @abstractmethod
     async def cluster_status_op(self, cluster_id: int, action: str, **kwargs) -> dict:

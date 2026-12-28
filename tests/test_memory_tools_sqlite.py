@@ -276,6 +276,39 @@ async def main_async() -> None:
         str(mnt_statuses),
     )
 
+    old = await db.fetch_cluster_replace_target(cid1)
+    check("replace_target_has_owner_and_successor", old == {
+        "platform": "napcat", "user_id": "u1", "status": "replaced", "replaced_by": cid2,
+    }, str(old))
+    check("replace_target_missing", await db.fetch_cluster_replace_target(999999) is None)
+    # Exercise both sides of the OR with colliding user ids and other owners.
+    expected = set()
+    for index, (platform, uid, status) in enumerate((
+        ("napcat", "impression", "active"), ("napcat", "impression", "profiled"),
+        ("qq", "impression", "active"), ("napcat", "other", "profiled"),
+        ("qq", "impression", "dead"), ("napcat", "other", "dead"),
+    )):
+        fid = await _raw(f"测试印象{index}", uid=uid)
+        created = await db.apply_fact_merge(action="create", **await _merge_kwargs(fid))
+        cid = created["cluster_id"]
+        async with db.pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE memory_fact_cluster SET platform=$1, category='uncertain', "
+                "status=$2 WHERE id=$3", platform, status, cid,
+            )
+        if index < 2:
+            expected.add(cid)
+    scoped = {
+        "query_vec": _vec(1.0, 0.0, 0.0, 0.0), "limit": 20,
+        "platform": "napcat", "user_ids": ["impression"], "only_inactive": True,
+    }
+    check("inactive_default_preserved", not await db.search_fact_clusters(**scoped))
+    impressions = await db.search_fact_clusters(**scoped, include_active_uncertain=True)
+    check("lookup_scopes_both_branches", {r["id"] for r in impressions} == expected, str(impressions))
+    check("lookup_respects_category", not await db.search_fact_clusters(
+        **scoped, include_active_uncertain=True, category="stable",
+    ))
+
     # ---- kernel.write_fact end-to-end (real kernel + real db) ----
     kernel_mod = _load("memory_kernel")
     circuit_mod = _load("circuit_breaker")

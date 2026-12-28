@@ -34,6 +34,7 @@ from typing import Optional
 from .config import LocalMemoryConfig
 from .contracts import PersonaCandidate, PersonProfile
 from .db import MemoryDatabase
+from .envelope import sanitize_envelope_field
 from .time_labels import memory_time_label, resolve_local_tz
 
 logger = get_logger("noriflow_memory.persona", "cyan")
@@ -79,6 +80,15 @@ _TIME_LABELED_CATEGORIES = {"recent"}
 # entries yet" placeholder), at most the latest 5
 _ALIAS_SECTION_TITLE = "其他名称"
 _ALIAS_NAMES_LIMIT = 5
+
+
+def _profile_heading(display_name: str, user_id: str) -> str:
+    """Label a merged profile with the account that triggered this lookup."""
+    def clean(value: str) -> str:
+        field = " ".join(sanitize_envelope_field(value).splitlines())
+        return field.replace("[", "【").replace("]", "】").replace("|", "｜")
+
+    return f"[{clean(display_name)}|user_id:{clean(user_id)}]："
 
 
 class LocalPersonaService:
@@ -266,7 +276,7 @@ class LocalPersonaService:
         return (
             f"{INJECTION_HEADER}\n"
             f"{INJECTION_DISCLAIMER}\n\n"
-            f"{display_name}：\n{markdown}\n\n"
+            f"{_profile_heading(display_name, user_id)}\n{markdown}\n\n"
             f"{INJECTION_FOOTER}"
         )
 
@@ -304,8 +314,8 @@ class LocalPersonaService:
     ) -> str:
         """Build multi-participant persona injection text for group chat.
 
-        Assembles "{display_name}:\n{profile}" blocks per candidate and
-        merges them; (platform, user_id) dedup prevents repeated injection;
+        Each heading identifies the candidate's current channel account.
+        Linked accounts share one profile to prevent repeated injection;
         the candidate count cap is controlled by the caller (MemoryStage's
         max_persona_profiles). Returns an empty string when no block is valid.
 
@@ -345,7 +355,8 @@ class LocalPersonaService:
             markdown = self._filter_blacklist(markdown)
             if not markdown:
                 continue
-            blocks.append(f"{display_name}：\n{markdown}")
+            heading = _profile_heading(display_name, candidate.user_id)
+            blocks.append(f"{heading}\n{markdown}")
             injected_names.append(
                 f"[{candidate.user_id}+{display_name}]"
             )

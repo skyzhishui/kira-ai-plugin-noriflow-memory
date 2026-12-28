@@ -2001,9 +2001,10 @@ const Page = {
     const d = await UI.api("/config");
     const schema = d.schema;
     const controls = {}; // field -> input node
-    // Initial (masked) value per field: the "user touched it" baseline used to
-    // omit untouched secrets from the save payload.
+    // Only submit controls changed since the last successful save.
+    let revision = d.revision;
     const initialValues = {};
+    const readControl = ctl => ctl.type === "checkbox" ? ctl.checked : ctl.value;
 
     const buildControl = (name) => {
       const f = schema[name], v = d.values[name];
@@ -2037,7 +2038,7 @@ const Page = {
       const f = schema[name];
       const ctl = buildControl(name);
       controls[name] = ctl;
-      initialValues[name] = ctl.value;
+      initialValues[name] = readControl(ctl);
       return this.el("div", { class: "cfg-field" + (f.type === "list" || f.type === "str" ? " wide" : "") }, [
         this.el("label", {}, [
           this.el("span", { class: "mono" }, [name]),
@@ -2059,6 +2060,15 @@ const Page = {
     ]));
     el.appendChild(this.kiraImportCard());
     el.appendChild(this.hostImportCard());
+    el.appendChild(memoryTransferCard(UI, el));
+    el.addEventListener("storage-changed", (event) => {
+      revision = event.detail.revision;
+      for (const key of ["storage_backend", "sqlite_path", "dsn"]) {
+        if (!controls[key]) continue;
+        controls[key].value = event.detail.values[key] ?? "";
+        initialValues[key] = controls[key].value;
+      }
+    });
     for (const g of d.groups) {
       el.appendChild(this.el("div", { class: "card" }, [
         this.el("h3", {}, [g.label]),
@@ -2073,6 +2083,7 @@ const Page = {
     const collect = () => {
       const out = {};
       for (const [name, ctl] of Object.entries(controls)) {
+        if (readControl(ctl) === initialValues[name]) continue;
         const t = schema[name].type;
         if (t === "bool") out[name] = ctl.checked;
         else if (t === "int" || t === "float") {
@@ -2105,12 +2116,6 @@ const Page = {
           out[name] = n;
         }
         else if (t === "list") out[name] = ctl.value.split("\n").map((s) => s.trim()).filter(Boolean);
-        else if (schema[name].sensitive && ctl.value === initialValues[name]) {
-          // Untouched secret (still showing the mask sentinel) is not sent
-          // back; the backend then keeps the stored value, so the mask can
-          // never overwrite the real secret.
-          continue;
-        }
         else out[name] = ctl.value;
       }
       return out;
@@ -2120,7 +2125,11 @@ const Page = {
       try {
         saveBtn.disabled = true;
         try {
-          const r = await UI.api("/config", { method: "PUT", body: JSON.stringify({ values: collect() }) });
+          const values = collect();
+          const submitted = Object.fromEntries(Object.keys(values).map(key => [key, readControl(controls[key])]));
+          const r = await UI.api("/config", { method: "PUT", body: JSON.stringify({ values, revision }) });
+          revision = r.revision;
+          if (!r.persistence_error) Object.assign(initialValues, submitted);
           // A pre-existing (pre-validator) illegal cross-field combination is
           // skipped for validation only; the stored values stay untouched.
           // Explain it instead of letting the save look silently partial.

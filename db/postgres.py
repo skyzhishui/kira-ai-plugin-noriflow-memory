@@ -220,12 +220,13 @@ class MemoryDatabase(MemoryBackend):
     #  schema migrations
     # ------------------------------------------------------------------
 
-    async def apply_migrations(self, migrations_dir: str | Path) -> list[int]:
+    async def apply_migrations(self, migrations_dir: str | Path, *, preflight=None) -> list[int]:
         """Apply pending migration scripts in version order (one
         transaction per script; the version is recorded after applying).
 
         Args:
             migrations_dir: migration script directory (plugin migrations/).
+            preflight: optional destination check under the migration lock, before DDL.
 
         Returns:
             Versions applied in this run (empty when up to date).
@@ -247,6 +248,8 @@ class MemoryDatabase(MemoryBackend):
             # lock automatically when the connection drops)
             await conn.execute("SELECT pg_advisory_lock($1)", _MIGRATION_LOCK_KEY)
             try:
+                if preflight is not None:
+                    await preflight(conn)
                 await conn.execute(_MIGRATIONS_TABLE_DDL)
                 rows = await conn.fetch(
                     "SELECT version FROM _memory_local_migrations"
@@ -931,7 +934,7 @@ class MemoryDatabase(MemoryBackend):
                 other value falls back to the bare-id exclusion).
 
         Returns:
-            Dict rows (document_id / session_id / content / occurred_at),
+            Dict rows (document_id / session_id / platform / group_id / content / occurred_at),
             occurred_at DESC, id DESC.
         """
         keys = [
@@ -964,7 +967,7 @@ class MemoryDatabase(MemoryBackend):
         params.append(int(limit))
         limit_ph = f"${len(params)}"
         sql = (
-            f"SELECT document_id, session_id, content, occurred_at "
+            f"SELECT document_id, session_id, platform, group_id, content, occurred_at "
             f"FROM {CHAT_SUMMARY_TABLE} "  # noqa: S608 -- whitelist constant table names
             "WHERE summarized AND kind = 'chat_summary' AND NOT archived "
             f"AND {excluded_sql} AND participants && $2"
@@ -3181,6 +3184,7 @@ class MemoryDatabase(MemoryBackend):
         category: str = "",
         include_inactive: bool = False,
         only_inactive: bool = False,
+        include_active_uncertain: bool = False,
     ) -> list[dict]:
         """Cluster-table semantic search (data surface used by the active
         memory tools target=fact / memory_lookup).
@@ -3195,10 +3199,7 @@ class MemoryDatabase(MemoryBackend):
         applies — an all-blank list keeps the empty-array ANY condition
         (matches nothing) instead of widening to other users' clusters.
         """
-        # only_inactive (memory_lookup deep-dig path) narrows to
-        # non-active statuses in SQL — active/profiled clusters never enter
-        # the similarity-ordered candidate window (see search_chat_summaries
-        # only_archived for the same crowd-out rationale).
+        # Filter before ranking. Group both branches under the same owner scope.
         if only_inactive:
             statuses = ("replaced", "dead", "pending_uncertain")
         elif include_inactive:
@@ -3210,6 +3211,11 @@ class MemoryDatabase(MemoryBackend):
         p = _Params(vector_literal(query_vec))
         vec_ph = "$1"
         conds = [f"status = ANY({p.add(list(statuses))})"]
+        if only_inactive and include_active_uncertain:
+            conds[0] = (
+                f"({conds[0]} OR (category = 'uncertain' "
+                "AND status IN ('active', 'profiled')))"
+            )
         if platform:
             conds.append(f"platform = {p.add(platform)}")
         if user_ids:
@@ -3230,18 +3236,15 @@ class MemoryDatabase(MemoryBackend):
             rows = await conn.fetch(sql, *p.values)
         return [dict(r) for r in rows]
 
-    async def fetch_cluster_owner(
-        self, cluster_id: int
-    ) -> tuple[str, str] | None:
-        """Cluster ownership lookup (memory_write replace-target validation;
-        tool-layer scope lock)."""
+    async def fetch_cluster_replace_target(self, cluster_id: int) -> dict | None:
+        """Read owner and replacement state together. The write still checks atomically."""
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
-                f"SELECT platform, user_id FROM {FACT_CLUSTER_TABLE} "
+                f"SELECT platform, user_id, status, replaced_by FROM {FACT_CLUSTER_TABLE} "
                 "WHERE id = $1",
                 cluster_id,
             )
-        return (row["platform"], row["user_id"]) if row else None
+        return dict(row) if row else None
 
     async def cluster_status_op(
         self,
