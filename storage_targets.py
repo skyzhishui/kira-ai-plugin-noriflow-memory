@@ -6,7 +6,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
@@ -226,7 +226,15 @@ def _stamp(path):
             info = file.stat()
             if not file.is_file() or info.st_nlink != 1:
                 raise TransferError("目标必须为独立的普通数据库文件。")
-            result.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))
+            result.append(
+                (
+                    info.st_dev,
+                    info.st_ino,
+                    info.st_size,
+                    info.st_mtime_ns,
+                    info.st_ctime_ns,
+                )
+            )
         else:
             result.append(None)
     shm = Path(str(path) + "-shm")
@@ -295,18 +303,42 @@ def sqlite_check(path, *, inspect_rows=None):
     }, stamp
 
 
-def _seal(path, *, expected=None):
+@contextmanager
+def _seal(path, *, expected=None, stamp=None):
+    """Keep the exclusive transaction open through the caller's file operation."""
     # Switching out of WAL needs an exclusive lock and fails on busy readers.
     with closing(
         sqlite3.connect(
             path.as_uri() + "?mode=rw", uri=True, timeout=1, isolation_level=None
         )
     ) as conn:
+        # Observe the version before rechecking the preview. WAL checkpointing
+        # changes file metadata, but commits by other connections also change
+        # this connection's data_version even when row counts stay the same.
+        version = conn.execute("PRAGMA data_version").fetchone()
+        if stamp is not None:
+            current = _stamp(path)
+            # Opening a WAL database can create an empty log.
+            if not stamp[1] and current[1] and current[1][2] == 0:
+                current[1] = None
+            if current != stamp:
+                raise TransferError("目标文件已变化，请重新扫描。")
         if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
             raise TransferError("SQLite 正在使用中，无法完成 WAL 写回。")
         if conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0].lower() != "delete":
             raise TransferError("无法安全关闭 SQLite 日志。")
+        # On a zero-byte file BEGIN EXCLUSIVE initializes page one. Keep its
+        # rollback journal off the live path and let close roll back that page.
+        if not path.stat().st_size:
+            conn.execute("PRAGMA journal_mode=MEMORY")
         conn.execute("BEGIN EXCLUSIVE")
+        if conn.execute("PRAGMA data_version").fetchone() != version:
+            raise TransferError("目标库数据已变化，请重新扫描。")
+        if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() not in (
+            "delete",
+            "memory",
+        ):
+            raise TransferError("SQLite 日志模式已变化，请关闭其他连接。")
         if expected is not None:
             tables = {
                 r[0]
@@ -324,9 +356,11 @@ def _seal(path, *, expected=None):
                     raise TransferError("目标库数据已变化，请重新扫描。")
         if conn.execute("PRAGMA quick_check").fetchone() != ("ok",):
             raise TransferError("SQLite 文件校验失败。")
-        conn.execute("COMMIT")
-    if any(Path(str(path) + s).exists() for s in ("-wal", "-shm", "-journal")):
-        raise TransferError("SQLite 日志仍在使用，请关闭其他连接。")
+        if any(Path(str(path) + s).exists() for s in ("-wal", "-shm", "-journal")):
+            raise TransferError("SQLite 日志仍在使用，请关闭其他连接。")
+        # No SQL writes after BEGIN. Closing rolls back and releases the lock
+        # only after the rename (or after the caller unwinds on failure).
+        yield
 
 
 def _move_new(source, target):
@@ -364,11 +398,15 @@ class SQLitePublication:
         return self.temp
 
     def publish(self):
-        _seal(self.temp)
-        if _stamp(self.path) != self.stamp:
-            raise TransferError("目标文件已变化，请重新扫描。")
-        if self.stamp[0]:
-            _seal(self.path, expected=self.expected)
+        with _seal(self.temp):
+            if _stamp(self.path) != self.stamp:
+                raise TransferError("目标文件已变化，请重新扫描。")
+            staged = self.temp.stat().st_ino
+        if not self.stamp[0]:
+            _move_new(self.temp, self.path)
+            self.live = staged
+            return
+        with _seal(self.path, expected=self.expected, stamp=self.stamp):
             if _stamp(self.path)[0][:2] != self.stamp[0][:2]:
                 raise TransferError("目标文件已被替换，请重新扫描。")
             suffix = datetime.now().strftime(".bak_%Y%m%d_%H%M%S")
@@ -384,7 +422,6 @@ class SQLitePublication:
                 break
             else:
                 raise TransferError("无法分配唯一备份名。")
-        if self.old:
             # Keep the previous inode reachable through the backup while
             # atomically replacing the live path, even for a previously empty DB.
             try:
@@ -396,19 +433,19 @@ class SQLitePublication:
                     self.old.unlink()
                     self.old = None
                 raise
-        else:
-            _move_new(self.temp, self.path)
-        self.live = self.path.stat().st_ino
+            self.live = staged
 
     def finish(self, success):
         if not success and self.live is not None:
             if self.path.stat().st_ino != self.live:
                 raise TransferError("目标文件已被外部替换，请人工核对备份。")
-            _seal(self.path)
-            if self.old:
-                os.replace(self.old, self.path)
-            else:
-                _move_new(self.path, self.temp)
+            with _seal(self.path):
+                if self.path.stat().st_ino != self.live:
+                    raise TransferError("目标文件已被外部替换，请人工核对备份。")
+                if self.old:
+                    os.replace(self.old, self.path)
+                else:
+                    _move_new(self.path, self.temp)
         if hasattr(self, "temp"):
             for suffix in ("", "-shm", "-wal", "-journal"):
                 Path(str(self.temp) + suffix).unlink(missing_ok=True)

@@ -146,7 +146,7 @@ class PublicationTests(unittest.TestCase):
                     with closing(sqlite3.connect(path)) as c:
                         c.execute("INSERT INTO memory_chat_summary VALUES(98)")
                         c.commit()
-                seal(file, **kwargs)
+                return seal(file, **kwargs)
 
             with (
                 patch.object(targets, "_seal", insert_before_lock),
@@ -158,6 +158,138 @@ class PublicationTests(unittest.TestCase):
                 self.assertEqual(
                     c.execute("SELECT id FROM memory_chat_summary").fetchone(), (98,)
                 )
+
+    def test_same_count_update_before_lock(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "live.db"
+            make_db(path, 1)
+            meta, stamp = targets.sqlite_check(path)
+            pub = targets.SQLitePublication(path, stamp, True, expected=meta["counts"])
+            make_db(pub.stage(), 42)
+            seal = targets._seal
+
+            def update_before_lock(file, **kwargs):
+                if file == path:
+                    with closing(sqlite3.connect(path)) as conn:
+                        conn.execute("UPDATE memory_chat_summary SET id=9")
+                        conn.commit()
+                return seal(file, **kwargs)
+
+            try:
+                with (
+                    patch.object(targets, "_seal", update_before_lock),
+                    self.assertRaises(targets.TransferError),
+                ):
+                    pub.publish()
+            finally:
+                pub.finish(False)
+            with closing(sqlite3.connect(path)) as conn:
+                self.assertEqual(
+                    conn.execute("SELECT id FROM memory_chat_summary").fetchall(),
+                    [(9,)],
+                )
+            self.assertFalse(list(path.parent.glob("*.bak_*")))
+
+    def test_commit_after_last_stat_before_exclusive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "live.db"
+            make_db(path, 1)
+            meta, stamp = targets.sqlite_check(path)
+            pub = targets.SQLitePublication(path, stamp, True, expected=meta["counts"])
+            make_db(pub.stage(), 42)
+            connect = sqlite3.connect
+            injected = []
+
+            class RacingConnection(sqlite3.Connection):
+                def execute(self, sql, *args, **kwargs):
+                    if sql == "BEGIN EXCLUSIVE":
+                        with closing(connect(path, timeout=0)) as writer:
+                            writer.execute("UPDATE memory_chat_summary SET id=8")
+                            writer.commit()
+                            injected.append(True)
+                    return super().execute(sql, *args, **kwargs)
+
+            def open_database(database, **kwargs):
+                if database == path.as_uri() + "?mode=rw":
+                    kwargs["factory"] = RacingConnection
+                return connect(database, **kwargs)
+
+            try:
+                with (
+                    patch.object(targets.sqlite3, "connect", open_database),
+                    self.assertRaisesRegex(targets.TransferError, "数据已变化"),
+                ):
+                    pub.publish()
+            finally:
+                pub.finish(False)
+            self.assertEqual(injected, [True])
+            with closing(connect(path)) as conn:
+                self.assertEqual(
+                    conn.execute("SELECT id FROM memory_chat_summary").fetchall(),
+                    [(8,)],
+                )
+
+    def test_exclusive_through_backup_replace_and_rollback(self):
+        writer = """
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1], timeout=0)
+try:
+    conn.execute('INSERT INTO memory_chat_summary VALUES (9)')
+    conn.commit()
+except sqlite3.OperationalError as exc:
+    if 'locked' not in str(exc):
+        raise
+    print('locked')
+else:
+    print('written')
+finally:
+    conn.close()
+"""
+        for mode in ("DELETE", "WAL"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temp:
+                path = Path(temp) / "live.db"
+                make_db(path, 1)
+                with closing(sqlite3.connect(path)) as conn:
+                    conn.execute(f"PRAGMA journal_mode={mode}")
+                meta, stamp = targets.sqlite_check(path)
+                pub = targets.SQLitePublication(
+                    path, stamp, True, expected=meta["counts"]
+                )
+                make_db(pub.stage(), 42)
+                link, replace = os.link, os.replace
+                results = []
+
+                def probe(path=path, results=results):
+                    results.append(
+                        subprocess.check_output(
+                            [sys.executable, "-c", writer, str(path)],
+                            text=True,
+                            timeout=10,
+                        ).strip()
+                    )
+
+                def backup(src, dst, link=link, probe=probe):
+                    probe()
+                    link(src, dst)
+
+                def swap(src, dst, replace=replace, probe=probe):
+                    probe()
+                    replace(src, dst)
+
+                with (
+                    patch.object(targets.os, "link", backup),
+                    patch.object(targets.os, "replace", swap),
+                ):
+                    pub.publish()
+                    pub.finish(False)
+                self.assertEqual(results, ["locked"] * 3)
+                with closing(sqlite3.connect(path, timeout=0)) as conn:
+                    self.assertEqual(
+                        conn.execute("SELECT id FROM memory_chat_summary").fetchall(),
+                        [(1,)],
+                    )
+                    conn.execute("INSERT INTO memory_chat_summary VALUES (7)")
+                    conn.commit()
 
     def test_empty_backup_and_atomic_publish_failure(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -181,7 +313,7 @@ class PublicationTests(unittest.TestCase):
                 else:
                     pub.publish()
                     pub.finish(True)
-                    self.assertTrue(pub.old.exists())
+                    self.assertEqual(pub.old.read_bytes(), b"")
                     self.assertEqual(
                         targets.sqlite_check(pub.old)[0]["counts"][copier.SUMMARY], 0
                     )
