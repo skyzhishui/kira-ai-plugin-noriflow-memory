@@ -387,6 +387,10 @@ def _guard_target(path, **kwargs):
         yield
 
 
+class RollbackReplaceError(TransferError):
+    """Restoring the backup failed while the rejected database is still live."""
+
+
 def _replace(source, target):
     if os.name == "nt":
         from .storage_windows import replace
@@ -476,7 +480,13 @@ class SQLitePublication:
                 if self.path.stat().st_ino != self.live:
                     raise TransferError("目标文件已被外部替换，请人工核对备份。")
                 if self.old:
-                    _replace(self.old, self.path)
+                    try:
+                        _replace(self.old, self.path)
+                    except Exception as exc:
+                        raise RollbackReplaceError(
+                            "回滚替换失败：目标路径仍为未采用的新库，原库保留在备份路径。"
+                            "请先核对备份并人工恢复，恢复前请勿使用目标库。"
+                        ) from exc
                 else:
                     _move_new(self.path, self.temp)
         if hasattr(self, "temp"):

@@ -1,5 +1,6 @@
 """Run the settings page against isolated API fixtures with NORIFLOW_TEST_BROWSER=1."""
 
+import asyncio
 import os
 import unittest
 from pathlib import Path
@@ -26,6 +27,11 @@ class TransferWebTests(unittest.IsolatedAsyncioTestCase):
         self.reads = 0
         self.initial_revision = "initial"
         self.fail_refresh = False
+        self.put_gate = asyncio.Event()
+        self.put_gate.set()
+        self.put_started = asyncio.Event()
+        self.transfer_gate = asyncio.Event()
+        self.transfer_gate.set()
         self.values = {
             "storage_backend": "sqlite",
             "recall_top_k": 5,
@@ -55,6 +61,8 @@ class TransferWebTests(unittest.IsolatedAsyncioTestCase):
         if path in ("/index.html", "/memory.css", "/memory.js", "/transfer.js"):
             return await route.fulfill(path=WEB / path[1:])
         if path.endswith("/transfer"):
+            if not self.transfer_gate.is_set():
+                await self.transfer_gate.wait()
             running = self.running
             if not running:
                 self.values.update(
@@ -77,6 +85,9 @@ class TransferWebTests(unittest.IsolatedAsyncioTestCase):
         if path.endswith("/config"):
             if route.request.method == "PUT":
                 self.requests.append(route.request.post_data_json)
+                if not self.put_gate.is_set():
+                    self.put_started.set()
+                    await self.put_gate.wait()
                 return await route.fulfill(
                     json={"revision": "saved", "saved": True, "changes": 1}
                 )
@@ -153,6 +164,39 @@ class TransferWebTests(unittest.IsolatedAsyncioTestCase):
         await self.field("local").check()
         await self.submit({"local": True})
         self.assertEqual(self.reads, 1)
+
+    async def test_stale_save_response_keeps_synced_snapshot(self):
+        self.transfer_gate.clear()
+        await self.page.goto("http://localhost/index.html#settings")
+        await self.field("local").check()
+        self.put_gate.clear()
+        await self.save.click()
+        await asyncio.wait_for(self.put_started.wait(), 5)
+        # The PUT committed, another tab then reset local, and the first status
+        # poll syncs that snapshot before the delayed PUT response arrives.
+        self.values["local"] = False
+        self.running = False
+        self.transfer_gate.set()
+        await self.page.wait_for_function(
+            """() => [...document.querySelectorAll(".cfg-field")].some(
+              el => el.textContent.includes("storage_backend") &&
+                    el.querySelector("input")?.value === "postgres")"""
+        )
+        self.put_gate.set()
+        await self.page.wait_for_function(
+            "!document.querySelector('.settings-actions button').disabled"
+        )
+        self.assertEqual(self.reads, 2)
+        await self.field("recall_top_k").fill("7")
+        async with self.page.expect_response(lambda r: r.request.method == "PUT"):
+            await self.save.click()
+        self.assertEqual(
+            self.requests,
+            [
+                {"values": {"local": True}, "revision": "initial"},
+                {"values": {"local": True, "recall_top_k": 7}, "revision": "switched"},
+            ],
+        )
 
     async def test_retry_then_explicitly_keep_edit(self):
         await self.open_settings()

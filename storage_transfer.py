@@ -21,6 +21,7 @@ from . import config_web
 from .db import create_backend
 from .storage_copy import TransferError, check_schema, copy_database, counts
 from .storage_targets import (
+    RollbackReplaceError,
     SQLitePublication,
     pg_check,
     pg_preflight,
@@ -30,6 +31,13 @@ from .storage_targets import (
 
 ROOT = Path(__file__).parent
 CLOSE_GRACE = 2.0
+
+
+def _cleanup_warning(exc):
+    """Distinguish a failed rollback restore from ordinary cleanup warnings."""
+    if isinstance(exc, RollbackReplaceError):
+        return str(exc)
+    return "文件或连接清理失败，请核对目标和备份后再操作。"
 
 
 async def _file_operation(operation, *args):
@@ -463,10 +471,8 @@ class StorageTransfer:
                     )
                     if not success and not self.status["switched"]:
                         self.status.pop("backup", None)
-            except Exception:
-                self.status["warning"] = (
-                    "文件或连接清理失败，请核对目标和备份后再操作。"
-                )
+            except Exception as exc:
+                self.status["warning"] = _cleanup_warning(exc)
                 if publication and publication.old:
                     self.status["backup"] = str(publication.old)
             self.status.update(

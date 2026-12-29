@@ -2077,7 +2077,7 @@ const Page = {
     const saveBtn = this.el("button", { class: "btn" }, [UI.svg("DocumentChecked"), "保存配置"]);
     const resetBtn = this.el("button", { class: "btn small ghost" }, ["表单还原默认值"]);
     el.appendChild(this.el("div", { class: "settings-actions" }, [saveBtn, resetBtn]));
-    let saving = false, transferring = false;
+    let saving = false, transferring = false, syncGeneration = 0;
     const updateActions = () => {
       saveBtn.disabled = saving || transferring || conflicts.size > 0;
       resetBtn.disabled = saving || transferring;
@@ -2109,6 +2109,8 @@ const Page = {
       }
     };
     el.addEventListener("storage-changed", ({ detail }) => {
+      // Retire any in-flight save response: its revision predates this snapshot.
+      syncGeneration += 1;
       // Compare the old baseline, local edits and the new server snapshot
       // before accepting its revision. A repeated sync must not clear conflicts.
       for (const [key, ctl] of Object.entries(controls)) {
@@ -2176,9 +2178,14 @@ const Page = {
         try {
           const values = collect();
           const submitted = Object.fromEntries(Object.keys(values).map(key => [key, readControl(controls[key])]));
+          const generation = syncGeneration;
           const r = await UI.api("/config", { method: "PUT", body: JSON.stringify({ values, revision }) });
-          revision = r.revision;
-          if (!r.persistence_error) Object.assign(initialValues, submitted);
+          // A migration sync may have applied a newer revision and baseline while
+          // the request was in flight; never roll either snapshot back to r.
+          if (generation === syncGeneration) {
+            revision = r.revision;
+            if (!r.persistence_error) Object.assign(initialValues, submitted);
+          }
           // A pre-existing (pre-validator) illegal cross-field combination is
           // skipped for validation only; the stored values stay untouched.
           // Explain it instead of letting the save look silently partial.

@@ -355,6 +355,41 @@ else:
                     [(1,)],
                 )
 
+    def test_rollback_replace_failure_keeps_backup_and_flags_live_copy(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "live.db"
+            make_db(path, 1)
+            meta, stamp = targets.sqlite_check(path)
+            pub = targets.SQLitePublication(path, stamp, True, expected=meta["counts"])
+            make_db(pub.stage(), 42)
+            pub.publish()
+            with (
+                patch.object(
+                    targets, "_replace", side_effect=PermissionError("denied")
+                ),
+                self.assertRaises(targets.RollbackReplaceError) as caught,
+            ):
+                pub.finish(False)
+            self.assertIn("目标路径仍为未采用的新库", str(caught.exception))
+            self.assertIn("原库保留在备份路径", str(caught.exception))
+            self.assertTrue(pub.old.exists())
+            with closing(sqlite3.connect(path)) as conn:
+                self.assertEqual(
+                    conn.execute("SELECT id FROM memory_chat_summary").fetchall(),
+                    [(42,)],
+                )
+            with closing(sqlite3.connect(pub.old)) as conn:
+                self.assertEqual(
+                    conn.execute("SELECT id FROM memory_chat_summary").fetchall(),
+                    [(1,)],
+                )
+
+    def test_cleanup_warning_distinguishes_rollback_failure(self):
+        rollback = targets.RollbackReplaceError("目标仍为新库，原库保留在备份路径。")
+        self.assertEqual(jobs._cleanup_warning(rollback), str(rollback))
+        self.assertIn("清理失败", jobs._cleanup_warning(PermissionError("denied")))
+        self.assertNotIn("新库", jobs._cleanup_warning(PermissionError("denied")))
+
     def test_new_database_rollback_removes_published_copy(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "new.db"
