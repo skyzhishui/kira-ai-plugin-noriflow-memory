@@ -24,6 +24,7 @@ class TransferWebTests(unittest.IsolatedAsyncioTestCase):
         self.requests = []
         self.running = True
         self.reads = 0
+        self.initial_revision = "initial"
         self.fail_refresh = False
         self.values = {
             "storage_backend": "sqlite",
@@ -41,10 +42,13 @@ class TransferWebTests(unittest.IsolatedAsyncioTestCase):
             )
         }
         await self.page.route("**/*", self.route)
-        await self.page.goto("http://localhost/index.html#settings")
         self.save = self.page.get_by_role("button", name="保存配置", exact=True)
         self.card = self.page.locator(".transfer-card")
-        await self.card.locator("progress").wait_for()
+
+    async def open_settings(self):
+        await self.page.goto("http://localhost/index.html#settings")
+        if self.running:
+            await self.card.locator("progress").wait_for()
 
     async def route(self, route):
         path = urlsplit(route.request.url).path
@@ -60,6 +64,7 @@ class TransferWebTests(unittest.IsolatedAsyncioTestCase):
                 json={
                     "ready": True,
                     "backend": self.values["storage_backend"],
+                    "revision": "initial" if running else "switched",
                     "history": [],
                     "job": {
                         "running": running,
@@ -81,7 +86,9 @@ class TransferWebTests(unittest.IsolatedAsyncioTestCase):
             return await route.fulfill(
                 json={
                     "values": self.values,
-                    "revision": "initial" if self.reads == 1 else "switched",
+                    "revision": self.initial_revision
+                    if self.reads == 1
+                    else "switched",
                     "schema": self.schema,
                     "groups": [{"label": "测试", "fields": list(self.schema)}],
                 }
@@ -101,6 +108,7 @@ class TransferWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.requests, [{"values": expected, "revision": "switched"}])
 
     async def test_conflict_preserves_edits_and_refreshes_clean_fields(self):
+        await self.open_settings()
         await self.field("recall_top_k").fill("8")
         await self.field("local").check()
         self.running = False
@@ -115,13 +123,39 @@ class TransferWebTests(unittest.IsolatedAsyncioTestCase):
         await self.submit({"local": True})
 
     async def test_identical_edits_need_no_confirmation(self):
+        await self.open_settings()
         await self.field("recall_top_k").fill("9")
         await self.field("local").check()
         self.running = False
         await self.submit({"local": True})
         self.assertTrue(await self.page.locator(".cfg-conflicts").is_hidden())
 
+    async def test_switch_finished_before_first_poll(self):
+        self.running = False
+        await self.open_settings()
+        await self.card.get_by_text("已切换并保存配置。", exact=True).wait_for()
+        await self.page.wait_for_function(
+            "!document.querySelector('.settings-actions button').disabled"
+        )
+        self.assertEqual(self.reads, 2)
+        self.assertEqual(await self.field("storage_backend").input_value(), "postgres")
+        await self.field("local").check()
+        await self.submit({"local": True})
+
+    async def test_already_synchronized_switch_skips_refresh(self):
+        self.running = False
+        self.initial_revision = "switched"
+        self.values.update(
+            storage_backend="postgres", recall_top_k=9, remote=["b", "c"]
+        )
+        await self.open_settings()
+        await self.card.get_by_text("已切换并保存配置。", exact=True).wait_for()
+        await self.field("local").check()
+        await self.submit({"local": True})
+        self.assertEqual(self.reads, 1)
+
     async def test_retry_then_explicitly_keep_edit(self):
+        await self.open_settings()
         self.fail_refresh = True
         await self.field("recall_top_k").fill("8")
         self.running = False

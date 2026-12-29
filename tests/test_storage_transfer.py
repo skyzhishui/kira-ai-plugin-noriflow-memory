@@ -842,6 +842,9 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             await p.api_memory_config_put({"values": previous["values"]})
         self.assertEqual(legacy.exception.status_code, 409)
         current = await p.api_memory_config_get()
+        status = await p.api_transfer_status()
+        self.assertEqual(status["revision"], current["revision"])
+        self.assertNotEqual(status["revision"], previous["revision"])
         result = await p.api_memory_config_put(
             {"values": {"recall_top_k": 9}, "revision": current["revision"]}
         )

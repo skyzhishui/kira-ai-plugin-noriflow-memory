@@ -1,5 +1,5 @@
 /* Storage migration is independent of the general configuration form. */
-function memoryTransferCard(ui, settings) {
+function memoryTransferCard(ui, settings, currentRevision) {
   const el = ui.el.bind(ui);
   const names = {
     memory_chat_summary: "对话摘要", memory_persona_fact_raw: "原始事实",
@@ -132,13 +132,17 @@ function memoryTransferCard(ui, settings) {
       const finished = running && !job.running;
       running = job.running;
       if (pg === undefined || finished || !info.ready || !info.backend) build(info);
-      if (finished && job.switched) syncPending = true;
+      // Another tab can finish a switch between the initial configuration GET
+      // and this card's first poll. Compare snapshots even without a running edge.
+      if (!running && job.switched && (!info.revision || info.revision !== currentRevision())) {
+        syncPending = true;
+      }
       updateBusy();
       if (job.started) showJob(job);
       past.hidden = !info.history.length;
       past.replaceChildren(el("summary", {}, ["本次运行的迁移记录"]), ...info.history.map(j =>
         line(`${new Date(j.started * 1000).toLocaleString()} · ${j.destination} · ${j.stage} · ${j.copied} 条${j.backup ? " · " + j.backup : ""}${j.error ? " · " + j.error : ""}`)));
-      // The completion edge is transient. A failed GET must remain retryable.
+      // Keep the pending flag until the refreshed snapshot has been applied.
       if (syncPending && !running) {
         const data = await ui.api("/config");
         if (!card.isConnected) return;

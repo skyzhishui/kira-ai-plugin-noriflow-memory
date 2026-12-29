@@ -2062,7 +2062,7 @@ const Page = {
     ]));
     el.appendChild(this.kiraImportCard());
     el.appendChild(this.hostImportCard());
-    el.appendChild(memoryTransferCard(UI, el));
+    el.appendChild(memoryTransferCard(UI, el, () => revision));
     const conflicts = new Set();
     const notice = this.el("section", { class: "card cfg-conflicts", role: "alert" });
     notice.hidden = true;

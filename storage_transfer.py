@@ -111,6 +111,7 @@ class StorageTransfer:
                 sqlite_path(p._plugin_data_dir(), cfg.get("sqlite_path"), "")
             ),
             "saved_dsn": bool(cfg.get("dsn")),
+            "revision": config_web.revision(cfg),
             "job": dict(self.status),
             "history": list(self.history),
         }
