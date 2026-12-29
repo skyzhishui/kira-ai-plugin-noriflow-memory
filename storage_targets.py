@@ -363,6 +363,39 @@ def _seal(path, *, expected=None, stamp=None):
         yield
 
 
+@contextmanager
+def _guard_target(path, **kwargs):
+    """Protect the live name from SQLite writers through publication or rollback."""
+    with _seal(path, **kwargs):
+        if os.name != "nt":
+            yield
+            return
+        # SQLite's Windows VFS does not share DELETE. Capture the identity and
+        # change counter while SQLite still holds the exclusive lock. At this
+        # point WAL is checkpointed and rollback journaling is in effect.
+        from .storage_windows import guard
+
+        before = _stamp(path)
+        with path.open("rb") as db:
+            header = db.read(100)
+
+    # Detect a commit or replacement during the handoff. An open writer blocks
+    # guard acquisition, and a completed WAL write leaves a changed sidecar.
+    with guard(path) as current:
+        if current != header or _stamp(path) != before:
+            raise TransferError("目标库数据已变化，请重新扫描。")
+        yield
+
+
+def _replace(source, target):
+    if os.name == "nt":
+        from .storage_windows import replace
+
+        replace(source, target)
+    else:
+        os.replace(source, target)
+
+
 def _move_new(source, target):
     # A normal rename can overwrite an existing backup on Unix.
     os.link(source, target)
@@ -406,7 +439,7 @@ class SQLitePublication:
             _move_new(self.temp, self.path)
             self.live = staged
             return
-        with _seal(self.path, expected=self.expected, stamp=self.stamp):
+        with _guard_target(self.path, expected=self.expected, stamp=self.stamp):
             if _stamp(self.path)[0][:2] != self.stamp[0][:2]:
                 raise TransferError("目标文件已被替换，请重新扫描。")
             suffix = datetime.now().strftime(".bak_%Y%m%d_%H%M%S")
@@ -427,7 +460,7 @@ class SQLitePublication:
             try:
                 if not self.old.samefile(self.path):
                     raise TransferError("目标文件已变化，请重新扫描。")
-                os.replace(self.temp, self.path)
+                _replace(self.temp, self.path)
             except BaseException:
                 if self.path.exists() and self.old.samefile(self.path):
                     self.old.unlink()
@@ -439,11 +472,11 @@ class SQLitePublication:
         if not success and self.live is not None:
             if self.path.stat().st_ino != self.live:
                 raise TransferError("目标文件已被外部替换，请人工核对备份。")
-            with _seal(self.path):
+            with _guard_target(self.path):
                 if self.path.stat().st_ino != self.live:
                     raise TransferError("目标文件已被外部替换，请人工核对备份。")
                 if self.old:
-                    os.replace(self.old, self.path)
+                    _replace(self.old, self.path)
                 else:
                     _move_new(self.path, self.temp)
         if hasattr(self, "temp"):

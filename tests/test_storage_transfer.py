@@ -231,19 +231,19 @@ class PublicationTests(unittest.TestCase):
 
     def test_exclusive_through_backup_replace_and_rollback(self):
         writer = """
-import sqlite3, sys
-conn = sqlite3.connect(sys.argv[1], timeout=0)
+import os, sqlite3, sys
+from contextlib import closing
 try:
-    conn.execute('INSERT INTO memory_chat_summary VALUES (9)')
-    conn.commit()
+    with closing(sqlite3.connect(sys.argv[1], timeout=0)) as conn:
+        conn.execute('INSERT INTO memory_chat_summary VALUES (9)')
+        conn.commit()
 except sqlite3.OperationalError as exc:
-    if 'locked' not in str(exc):
+    expected = 'unable to open database file' if os.name == 'nt' else 'locked'
+    if expected not in str(exc):
         raise
     print('locked')
 else:
     print('written')
-finally:
-    conn.close()
 """
         for mode in ("DELETE", "WAL"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temp:
@@ -256,7 +256,7 @@ finally:
                     path, stamp, True, expected=meta["counts"]
                 )
                 make_db(pub.stage(), 42)
-                link, replace = os.link, os.replace
+                link, replace = os.link, targets._replace
                 results = []
 
                 def probe(path=path, results=results):
@@ -278,7 +278,7 @@ finally:
 
                 with (
                     patch.object(targets.os, "link", backup),
-                    patch.object(targets.os, "replace", swap),
+                    patch.object(targets, "_replace", swap),
                 ):
                     pub.publish()
                     pub.finish(False)
@@ -290,6 +290,81 @@ finally:
                     )
                     conn.execute("INSERT INTO memory_chat_summary VALUES (7)")
                     conn.commit()
+
+    @unittest.skipUnless(os.name == "nt", "Windows handle handoff")
+    def test_windows_rejects_commit_during_lock_handoff(self):
+        windows = load_modules("storage_windows")[0]
+        guard = windows.guard
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "记忆 库.db"
+            make_db(path, 1)
+            meta, stamp = targets.sqlite_check(path)
+            pub = targets.SQLitePublication(path, stamp, True, expected=meta["counts"])
+            make_db(pub.stage(), 42)
+
+            @contextmanager
+            def race(file):
+                before = file.stat()
+                with closing(sqlite3.connect(file, timeout=0)) as writer:
+                    writer.execute("UPDATE memory_chat_summary SET id=8")
+                    writer.commit()
+                # Same file, size and timestamps: require the change counter too.
+                os.utime(file, ns=(before.st_atime_ns, before.st_mtime_ns))
+                with guard(file) as header:
+                    yield header
+
+            with (
+                patch.object(windows, "guard", race),
+                self.assertRaises(targets.TransferError),
+            ):
+                pub.publish()
+            pub.finish(False)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+            with closing(sqlite3.connect(path)) as conn:
+                self.assertEqual(
+                    conn.execute("SELECT id FROM memory_chat_summary").fetchall(),
+                    [(8,)],
+                )
+
+    @unittest.skipUnless(os.name == "nt", "Windows handle handoff")
+    def test_windows_open_handle_blocks_publication_then_allows_retry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "记忆 库.db"
+            make_db(path, 1)
+            meta, stamp = targets.sqlite_check(path)
+            pub = targets.SQLitePublication(path, stamp, True, expected=meta["counts"])
+            make_db(pub.stage(), 42)
+            with closing(sqlite3.connect(path)) as reader:
+                with self.assertRaises((OSError, targets.TransferError, sqlite3.Error)):
+                    pub.publish()
+                self.assertEqual(
+                    reader.execute("SELECT id FROM memory_chat_summary").fetchall(),
+                    [(1,)],
+                )
+            self.assertFalse(list(path.parent.glob("*.bak_*")))
+            pub.publish()
+            pub.finish(True)
+            with closing(sqlite3.connect(path)) as conn:
+                self.assertEqual(
+                    conn.execute("SELECT id FROM memory_chat_summary").fetchall(),
+                    [(42,)],
+                )
+            with closing(sqlite3.connect(pub.old)) as conn:
+                self.assertEqual(
+                    conn.execute("SELECT id FROM memory_chat_summary").fetchall(),
+                    [(1,)],
+                )
+
+    def test_new_database_rollback_removes_published_copy(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "new.db"
+            _, stamp = targets.sqlite_check(path)
+            pub = targets.SQLitePublication(path, stamp, False)
+            make_db(pub.stage(), 42)
+            pub.publish()
+            self.assertTrue(path.exists())
+            pub.finish(False)
+            self.assertEqual(list(path.parent.iterdir()), [])
 
     def test_empty_backup_and_atomic_publish_failure(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -303,7 +378,7 @@ finally:
                 make_db(pub.stage(), 42)
                 if fail:
                     with (
-                        patch.object(targets.os, "replace", side_effect=OSError()),
+                        patch.object(targets, "_replace", side_effect=OSError()),
                         self.assertRaises(OSError),
                     ):
                         pub.publish()

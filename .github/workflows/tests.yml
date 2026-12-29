@@ -77,6 +77,25 @@ jobs:
           done
           exit $rc_all
 
+  sqlite-windows:
+    name: SQLite publication (Windows)
+    if: github.server_url == 'https://github.com'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUTF8: "1"
+      NORI_DATA_DIR: ${{ github.workspace }}/.test-data
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt -r requirements-dev.txt
+      - name: Verify SQLite publication, concurrent writes and rollback on NTFS
+        run: python tests/test_storage_transfer.py PublicationTests -v
+
   tests-gitea:
     name: tests-gitea (${{ matrix.tag }})
     if: github.server_url != 'https://github.com'
