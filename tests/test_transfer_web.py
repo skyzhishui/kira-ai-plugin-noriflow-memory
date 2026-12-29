@@ -1,0 +1,140 @@
+"""Run the settings page against isolated API fixtures with NORIFLOW_TEST_BROWSER=1."""
+
+import os
+import unittest
+from pathlib import Path
+from urllib.parse import urlsplit
+
+WEB = Path(__file__).resolve().parents[1] / "web"
+
+
+@unittest.skipUnless(
+    os.getenv("NORIFLOW_TEST_BROWSER") == "1", "requires Playwright and Chromium"
+)
+class TransferWebTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from playwright.async_api import async_playwright
+
+        pw = await async_playwright().start()
+        self.addAsyncCleanup(pw.stop)
+        browser = await pw.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
+        self.addAsyncCleanup(browser.close)
+        self.page = await browser.new_page()
+        self.page.set_default_timeout(5000)
+        self.requests = []
+        self.running = True
+        self.reads = 0
+        self.fail_refresh = False
+        self.values = {
+            "storage_backend": "sqlite",
+            "recall_top_k": 5,
+            "local": False,
+            "remote": ["a"],
+        }
+        self.schema = {
+            key: {"type": kind}
+            for key, kind in (
+                ("storage_backend", "str"),
+                ("recall_top_k", "int"),
+                ("local", "bool"),
+                ("remote", "list"),
+            )
+        }
+        await self.page.route("**/*", self.route)
+        await self.page.goto("http://localhost/index.html#settings")
+        self.save = self.page.get_by_role("button", name="保存配置", exact=True)
+        self.card = self.page.locator(".transfer-card")
+        await self.card.locator("progress").wait_for()
+
+    async def route(self, route):
+        path = urlsplit(route.request.url).path
+        if path in ("/index.html", "/memory.css", "/memory.js", "/transfer.js"):
+            return await route.fulfill(path=WEB / path[1:])
+        if path.endswith("/transfer"):
+            running = self.running
+            if not running:
+                self.values.update(
+                    storage_backend="postgres", recall_top_k=9, remote=["b", "c"]
+                )
+            return await route.fulfill(
+                json={
+                    "ready": True,
+                    "backend": self.values["storage_backend"],
+                    "history": [],
+                    "job": {
+                        "running": running,
+                        "switched": not running,
+                        "started": 1,
+                        "copied": 1,
+                    },
+                }
+            )
+        if path.endswith("/config"):
+            if route.request.method == "PUT":
+                self.requests.append(route.request.post_data_json)
+                return await route.fulfill(
+                    json={"revision": "saved", "saved": True, "changes": 1}
+                )
+            self.reads += 1
+            if self.fail_refresh and self.reads == 2:
+                return await route.fulfill(status=503, json={"detail": "模拟同步失败"})
+            return await route.fulfill(
+                json={
+                    "values": self.values,
+                    "revision": "initial" if self.reads == 1 else "switched",
+                    "schema": self.schema,
+                    "groups": [{"label": "测试", "fields": list(self.schema)}],
+                }
+            )
+        await route.abort()
+
+    def field(self, name):
+        return (
+            self.page.locator(".cfg-field")
+            .filter(has=self.page.get_by_text(name, exact=True))
+            .locator("input,textarea")
+        )
+
+    async def submit(self, expected):
+        async with self.page.expect_response(lambda r: r.request.method == "PUT"):
+            await self.save.click()
+        self.assertEqual(self.requests, [{"values": expected, "revision": "switched"}])
+
+    async def test_conflict_preserves_edits_and_refreshes_clean_fields(self):
+        await self.field("recall_top_k").fill("8")
+        await self.field("local").check()
+        self.running = False
+        notice = self.page.locator(".cfg-conflicts")
+        await notice.wait_for()
+        self.assertTrue(await self.save.is_disabled())
+        self.assertEqual(await self.field("recall_top_k").input_value(), "8")
+        self.assertEqual(await self.field("remote").input_value(), "b\nc")
+        self.assertEqual(self.requests, [])
+        await notice.get_by_text("使用已保存值").click()
+        self.assertEqual(await self.field("recall_top_k").input_value(), "9")
+        await self.submit({"local": True})
+
+    async def test_identical_edits_need_no_confirmation(self):
+        await self.field("recall_top_k").fill("9")
+        await self.field("local").check()
+        self.running = False
+        await self.submit({"local": True})
+        self.assertTrue(await self.page.locator(".cfg-conflicts").is_hidden())
+
+    async def test_retry_then_explicitly_keep_edit(self):
+        self.fail_refresh = True
+        await self.field("recall_top_k").fill("8")
+        self.running = False
+        retry = self.card.get_by_text("刷新任务状态")
+        await retry.wait_for()
+        self.assertTrue(await self.save.is_disabled())
+        self.assertEqual(self.reads, 2)
+        await retry.click()
+        await self.page.get_by_text("保留本页修改").click()
+        self.assertEqual(self.reads, 3)
+        self.assertEqual(await self.field("storage_backend").input_value(), "postgres")
+        await self.submit({"recall_top_k": 8})
+
+
+if __name__ == "__main__":
+    unittest.main()

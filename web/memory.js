@@ -2006,12 +2006,19 @@ const Page = {
     const initialValues = {};
     const readControl = ctl => ctl.type === "checkbox" ? ctl.checked : ctl.value;
 
+    const controlValue = (name, value) => {
+      if (schema[name].type === "bool") return !!value;
+      if (schema[name].type === "list") return (value || []).join("\n");
+      return String(value ?? "");
+    };
+    const writeControl = (ctl, value) => {
+      if (ctl.type === "checkbox") ctl.checked = value;
+      else ctl.value = value;
+    };
     const buildControl = (name) => {
-      const f = schema[name], v = d.values[name];
+      const f = schema[name];
       if (f.type === "bool") {
-        const c = this.el("input", { type: "checkbox" });
-        c.checked = !!v;
-        return c;
+        return this.el("input", { type: "checkbox" });
       }
       if (f.type === "int" || f.type === "float") {
         const attrs = { type: "number", step: f.type === "float" ? "any" : "1" };
@@ -2020,23 +2027,18 @@ const Page = {
         // promotion) -- restored from the old page.
         if (f.min !== undefined && f.min !== null) attrs.min = String(f.min);
         if (f.max !== undefined && f.max !== null) attrs.max = String(f.max);
-        const c = this.el("input", attrs);
-        if (v !== null && v !== undefined) c.value = String(v);
-        return c;
+        return this.el("input", attrs);
       }
       if (f.type === "list") {
-        const c = this.el("textarea", { rows: "3", class: "list-input", placeholder: "每行一项" });
-        c.value = (v || []).join("\n");
-        return c;
+        return this.el("textarea", { rows: "3", class: "list-input", placeholder: "每行一项" });
       }
-      const c = this.el("input", { type: f.sensitive ? "password" : "text" });
-      c.value = v === null || v === undefined ? "" : String(v);
-      return c;
+      return this.el("input", { type: f.sensitive ? "password" : "text" });
     };
 
     const fieldRow = (name) => {
       const f = schema[name];
       const ctl = buildControl(name);
+      writeControl(ctl, controlValue(name, d.values[name]));
       controls[name] = ctl;
       initialValues[name] = readControl(ctl);
       return this.el("div", { class: "cfg-field" + (f.type === "list" || f.type === "str" ? " wide" : "") }, [
@@ -2061,14 +2063,10 @@ const Page = {
     el.appendChild(this.kiraImportCard());
     el.appendChild(this.hostImportCard());
     el.appendChild(memoryTransferCard(UI, el));
-    el.addEventListener("storage-changed", (event) => {
-      revision = event.detail.revision;
-      for (const key of ["storage_backend", "sqlite_path", "dsn"]) {
-        if (!controls[key]) continue;
-        controls[key].value = event.detail.values[key] ?? "";
-        initialValues[key] = controls[key].value;
-      }
-    });
+    const conflicts = new Set();
+    const notice = this.el("section", { class: "card cfg-conflicts", role: "alert" });
+    notice.hidden = true;
+    el.appendChild(notice);
     for (const g of d.groups) {
       el.appendChild(this.el("div", { class: "card" }, [
         this.el("h3", {}, [g.label]),
@@ -2081,12 +2079,52 @@ const Page = {
     el.appendChild(this.el("div", { class: "settings-actions" }, [saveBtn, resetBtn]));
     let saving = false, transferring = false;
     const updateActions = () => {
-      saveBtn.disabled = saving || transferring;
+      saveBtn.disabled = saving || transferring || conflicts.size > 0;
       resetBtn.disabled = saving || transferring;
     };
     el.addEventListener("transfer-running", (event) => {
       transferring = event.detail;
       updateActions();
+    });
+
+    const showConflicts = () => {
+      notice.hidden = !conflicts.size;
+      notice.replaceChildren();
+      updateActions();
+      if (!conflicts.size) return;
+      notice.append(this.el("p", { class: "transfer-error" }, ["以下设置在其他页面也有修改。请逐项选择，再保存配置。"]));
+      for (const key of conflicts) {
+        const ctl = controls[key];
+        const resolve = (useSaved) => {
+          if (useSaved) writeControl(ctl, initialValues[key]);
+          conflicts.delete(key);
+          showConflicts();
+        };
+        const label = schema[key].sensitive ? key : `${key}（已保存：${initialValues[key]}）`;
+        notice.append(this.el("div", { class: "transfer-actions" }, [
+          this.el("span", { style: "overflow-wrap:anywhere" }, [label]),
+          this.el("button", { type: "button", class: "btn small", onclick: () => resolve(true) }, ["使用已保存值"]),
+          this.el("button", { type: "button", class: "btn small ghost", onclick: () => resolve(false) }, ["保留本页修改"]),
+        ]));
+      }
+    };
+    el.addEventListener("storage-changed", ({ detail }) => {
+      // Compare the old baseline, local edits and the new server snapshot
+      // before accepting its revision. A repeated sync must not clear conflicts.
+      for (const [key, ctl] of Object.entries(controls)) {
+        const local = readControl(ctl);
+        const saved = controlValue(key, detail.values[key]);
+        const base = initialValues[key];
+        if (["storage_backend", "sqlite_path", "dsn"].includes(key) || local === base || local === saved) {
+          writeControl(ctl, saved);
+          conflicts.delete(key);
+        } else if (saved !== base) {
+          conflicts.add(key);
+        }
+        initialValues[key] = saved;
+      }
+      revision = detail.revision;
+      showConflicts();
     });
 
     const collect = () => {
@@ -2132,7 +2170,7 @@ const Page = {
 
     saveBtn.addEventListener("click", async () => {
       try {
-        if (saving || transferring) return;
+        if (saving || transferring || conflicts.size) return;
         saving = true;
         updateActions();
         try {
@@ -2169,10 +2207,7 @@ const Page = {
     resetBtn.addEventListener("click", () => {
       UI.confirm("还原默认值", "把表单恢复为出厂默认值？（不保存，还原后仍需点「保存配置」才会写入）", () => {
         for (const [name, ctl] of Object.entries(controls)) {
-          const f = schema[name], dv = f.default;
-          if (f.type === "bool") ctl.checked = !!dv;
-          else if (f.type === "list") ctl.value = (dv || []).join("\n");
-          else ctl.value = dv === null || dv === undefined ? "" : String(dv);
+          writeControl(ctl, controlValue(name, schema[name].default));
         }
       }, "还原");
     });

@@ -23,6 +23,12 @@ function memoryTransferCard(ui, settings) {
   const start = button("开始迁移", confirm, "btn small");
   start.disabled = true;
   let pg, plan, running = false, timer;
+  let syncPending = false, polling = false;
+  function updateBusy() {
+    const busy = running || syncPending;
+    form.disabled = busy || pg === undefined;
+    settings.dispatchEvent(new CustomEvent("transfer-running", { detail: busy }));
+  }
   function reset() {
     plan = null;
     start.disabled = true;
@@ -93,6 +99,7 @@ function memoryTransferCard(ui, settings) {
         target.value = "";
         admin.value = "";
         running = true;
+        updateBusy();
         await poll();
       } catch (e) {
         form.disabled = false;
@@ -115,8 +122,9 @@ function memoryTransferCard(ui, settings) {
     for (const text of [job.error, job.warning]) if (text) output.append(line(text, "transfer-error"));
   }
   async function poll() {
+    if (polling || !card.isConnected) return;
     clearTimeout(timer);
-    if (!card.isConnected) return;
+    polling = true;
     try {
       const info = await ui.api("/transfer");
       if (!card.isConnected) return;
@@ -124,21 +132,28 @@ function memoryTransferCard(ui, settings) {
       const finished = running && !job.running;
       running = job.running;
       if (pg === undefined || finished || !info.ready || !info.backend) build(info);
-      form.disabled = running || pg === undefined;
-      settings.dispatchEvent(new CustomEvent("transfer-running", { detail: running }));
+      if (finished && job.switched) syncPending = true;
+      updateBusy();
       if (job.started) showJob(job);
       past.hidden = !info.history.length;
       past.replaceChildren(el("summary", {}, ["本次运行的迁移记录"]), ...info.history.map(j =>
         line(`${new Date(j.started * 1000).toLocaleString()} · ${j.destination} · ${j.stage} · ${j.copied} 条${j.backup ? " · " + j.backup : ""}${j.error ? " · " + j.error : ""}`)));
-      if (finished && job.switched) {
-        // Refresh only storage controls, preserving edits to unrelated settings.
+      // The completion edge is transient. A failed GET must remain retryable.
+      if (syncPending && !running) {
         const data = await ui.api("/config");
+        if (!card.isConnected) return;
+        if (!data?.revision || !data.values) throw new Error("配置响应不完整。");
         settings.dispatchEvent(new CustomEvent("storage-changed", { detail: data }));
+        syncPending = false;
+        updateBusy();
       }
       if (running) timer = setTimeout(poll, 700);
     } catch (e) {
-      output.replaceChildren(line(e.message, "transfer-error"), button("刷新任务状态", poll));
+      const message = syncPending ? `存储配置尚未同步，请重试。${e.message}` : e.message;
+      output.replaceChildren(line(message, "transfer-error"), button("刷新任务状态", poll));
       if (running) timer = setTimeout(poll, 3000);
+    } finally {
+      polling = false;
     }
   }
   queueMicrotask(poll);
