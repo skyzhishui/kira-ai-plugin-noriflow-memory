@@ -16,13 +16,10 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Optional
 
 # === Body packet-mimicry signatures (almost never occur in normal chat) ===
 _PACKET_MIMIC_HEADER_RE = re.compile(r'<msg\s+ts="\d{4}-\d{2}-\d{2}')
-_PACKET_MIMIC_META_RE = re.compile(
-    r'<msg\s[^>\n]*|</msg\s*>|<quote\s+name="[^">\n]*">'
-)
+_PACKET_MIMIC_META_RE = re.compile(r'<msg\s[^>\n]*|</msg\s*>|<quote\s+name="[^">\n]*">')
 
 # Metadata-key translation table applied on signature hit: no system
 # packet-syntax key names may remain in the body
@@ -73,7 +70,7 @@ def sanitize_envelope_field(value: str) -> str:
     )
 
 
-def format_datetime(dt: Optional[datetime]) -> str:
+def format_datetime(dt: datetime | None) -> str:
     """Timestamp text: YYYY-MM-DD HH:MM:SS (empty string for None)."""
     if not dt:
         return ""
@@ -83,7 +80,7 @@ def format_datetime(dt: Optional[datetime]) -> str:
 def format_history_message(
     speaker_name: str,
     content: str,
-    timestamp: Optional[datetime] = None,
+    timestamp: datetime | None = None,
     user_id: str = "",
     is_self_message: bool = False,
     is_at_bot: bool = False,
@@ -133,11 +130,9 @@ def format_history_message(
         attrs.append(f'name="{sanitize_envelope_field(speaker_name)}"')
 
     content = break_packet_mimicry(content)
-    return f'<msg {" ".join(attrs)}>{reply_refs}{content}</msg>'
+    return f"<msg {' '.join(attrs)}>{reply_refs}{content}</msg>"
 
 
 # Separator marker line between the history window and the current batch
 # (memory_encode.prompt delimits the extraction scope by it)
-HISTORY_BATCH_SEPARATOR = (
-    "--- 以上为历史上下文（仅作证据参考，不作为本轮提取范围）---"
-)
+HISTORY_BATCH_SEPARATOR = "--- 以上为历史上下文（仅作证据参考，不作为本轮提取范围）---"

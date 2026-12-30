@@ -21,8 +21,8 @@ from __future__ import annotations
 import re
 import time
 import unicodedata
+from collections.abc import Iterable
 from datetime import datetime
-from typing import Iterable, Optional
 
 try:  # kira host: route through the host logging manager so records reach
     # data/log.log (plain std logging is filtered out by the host's
@@ -86,7 +86,7 @@ def extract_uid_code_names(statement: str) -> list[tuple[str, str]]:
     return pairs
 
 
-def _later_ts(a: Optional[datetime], b: Optional[datetime]) -> bool:
+def _later_ts(a: datetime | None, b: datetime | None) -> bool:
     """None-safe chronological comparison: None counts as the oldest.
 
     Missing/unparseable time values must not make the comparison raise TypeError: SQLite scalar MAX
@@ -117,7 +117,7 @@ def build_fact_code_alias_rows(
         List of alias rows (platform/user_id/name/last_seen/source) for db.alias_upsert to
         persist and AliasStore.apply_rows to sync in memory.
     """
-    by_key: dict[tuple[str, str, str], tuple[str, Optional[datetime]]] = {}
+    by_key: dict[tuple[str, str, str], tuple[str, datetime | None]] = {}
     for platform, statement, last_seen in sources:
         if not platform or not statement:
             continue
@@ -147,11 +147,7 @@ def build_fact_code_alias_rows(
 
 def _word_chars(name: str) -> int:
     """Count of CJK plus alphanumeric characters (symbols/whitespace/decorators not counted)."""
-    return sum(
-        1
-        for ch in name
-        if ch.isalnum() and not ch.isspace()
-    )
+    return sum(1 for ch in name if ch.isalnum() and not ch.isspace())
 
 
 def clean_alias_name(name: str) -> str:
@@ -284,13 +280,15 @@ def build_alias_rows(
     for (platform, uid), variants in by_owner.items():
         ranked = sorted(variants.items(), key=lambda kv: kv[1], reverse=True)
         for variant, last_seen in ranked[: max(variant_cap, 1)]:
-            rows.append({
-                "platform": platform,
-                "user_id": uid,
-                "name": variant,
-                "last_seen": last_seen,
-                "source": source,
-            })
+            rows.append(
+                {
+                    "platform": platform,
+                    "user_id": uid,
+                    "name": variant,
+                    "last_seen": last_seen,
+                    "source": source,
+                }
+            )
     return rows
 
 
@@ -318,7 +316,7 @@ class AliasStore:
         db=None,
         *,
         variant_cap: int = 8,
-        stopwords: Optional[Iterable[str]] = None,
+        stopwords: Iterable[str] | None = None,
     ) -> None:
         """Args: when db is None only the apply_rows-driven in-memory view is available (for tests)."""
         self._db = db
@@ -363,7 +361,11 @@ class AliasStore:
         if self._db is None:
             return
         now = time.monotonic()
-        if not force and self._names and now - self._loaded_at < self._REFRESH_TTL_SECONDS:
+        if (
+            not force
+            and self._names
+            and now - self._loaded_at < self._REFRESH_TTL_SECONDS
+        ):
             return
         rows = await self._db.alias_fetch_all()
         names: dict[str, list[tuple[str, str, float]]] = {}
@@ -489,8 +491,6 @@ class AliasStore:
                 skipped.append(display)
                 continue
             for platform, uid in chosen:
-                pair_display = self._display_by_pair.get(
-                    (key, platform, uid), display
-                )
+                pair_display = self._display_by_pair.get((key, platform, uid), display)
                 hits.append((pair_display, platform, uid))
         return hits, skipped

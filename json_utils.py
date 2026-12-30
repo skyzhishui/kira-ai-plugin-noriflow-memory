@@ -9,13 +9,12 @@ when everything fails (never raises).
 
 from __future__ import annotations
 
-from core.logging_manager import get_logger
-
 import json
 import re
 from typing import Any
 
 import json_repair
+from core.logging_manager import get_logger
 
 logger = get_logger("noriflow_memory.json", "cyan")
 

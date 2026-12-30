@@ -23,8 +23,6 @@ from __future__ import annotations
 
 from core.logging_manager import get_logger
 
-from typing import Optional
-
 logger = get_logger("noriflow_memory.clients", "cyan")
 
 
@@ -59,7 +57,7 @@ class KiraRerankClient:
         self._client = client
 
     async def rerank(
-        self, query: str, documents: list[str], top_k: Optional[int] = None
+        self, query: str, documents: list[str], top_k: int | None = None
     ) -> list[tuple[int, float]]:
         results = await self._client.rerank(query, documents, top_n=top_k)
         return [(int(r.index), float(r.score)) for r in results]
@@ -91,10 +89,10 @@ class FastLlmExit:
         self,
         system_prompt: str,
         user_prompt: str,
-        schema: Optional[dict] = None,
+        schema: dict | None = None,
         tool_name: str = "submit_result",
-        temperature: Optional[float] = None,
-        max_tokens: Optional[int] = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
     ) -> str:
         # Lazily resolved client: the provider may not be ready at initialize
         # time (e.g. hot-reload ordering)
@@ -107,14 +105,16 @@ class FastLlmExit:
         if schema:
             # Structured exit: force the single commit tool; arguments are
             # the result JSON
-            extra["tools"] = [{
-                "type": "function",
-                "function": {
-                    "name": tool_name,
-                    "description": "提交本次任务的结构化结果（JSON 对象，字段遵循参数 schema）",
-                    "parameters": schema,
-                },
-            }]
+            extra["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": tool_name,
+                        "description": "提交本次任务的结构化结果（JSON 对象，字段遵循参数 schema）",
+                        "parameters": schema,
+                    },
+                }
+            ]
             extra["tool_choice"] = "required"
         request = LLMRequest(
             messages=[
@@ -123,7 +123,9 @@ class FastLlmExit:
             ],
             **extra,
         )
-        response = await client.chat(request, temperature=temperature, max_tokens=max_tokens)
+        response = await client.chat(
+            request, temperature=temperature, max_tokens=max_tokens
+        )
         if schema:
             for call in response.tool_calls or []:
                 fn = (call or {}).get("function") or {}

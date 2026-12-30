@@ -94,7 +94,7 @@ async def fetch_users_data(backend, keyword: str, page: int, size: int) -> dict:
             {where}
             GROUP BY l.platform, l.user_id
             ORDER BY max(l.updated_at) DESC
-            OFFSET ${len(params)+1} LIMIT ${len(params)+2}
+            OFFSET ${len(params) + 1} LIMIT ${len(params) + 2}
             """,
             *params,
             (page - 1) * size,
@@ -107,8 +107,7 @@ async def fetch_users_data(backend, keyword: str, page: int, size: int) -> dict:
         names = []
         if pairs:
             values_sql = ", ".join(
-                f"(${i * 2 + 1}::text, ${i * 2 + 2}::text)"
-                for i in range(len(pairs))
+                f"(${i * 2 + 1}::text, ${i * 2 + 2}::text)" for i in range(len(pairs))
             )
             flat = [v for pair in pairs for v in pair]
             names = await conn.fetch(
@@ -130,27 +129,24 @@ async def fetch_users_data(backend, keyword: str, page: int, size: int) -> dict:
 
 async def delete_fact(backend, fact_id: int) -> dict:
     """Delete a raw fact and clean up the source_fact_ids references in the cluster table within the same transaction."""
-    async with _pool(backend).acquire() as conn:
-        async with conn.transaction():
-            row = await conn.fetchrow(
-                "DELETE FROM memory_persona_fact_raw WHERE id = $1 "
-                "RETURNING id, user_id, statement, extracted_flag",
-                fact_id,
-            )
-            if row is None:
-                raise HTTPException(status_code=404, detail="事实不存在")
-            await conn.execute(
-                "UPDATE memory_fact_cluster "
-                "SET source_fact_ids = array_remove(source_fact_ids, $1::bigint) "
-                "WHERE $1::bigint = ANY(source_fact_ids)",
-                fact_id,
-            )
+    async with _pool(backend).acquire() as conn, conn.transaction():
+        row = await conn.fetchrow(
+            "DELETE FROM memory_persona_fact_raw WHERE id = $1 "
+            "RETURNING id, user_id, statement, extracted_flag",
+            fact_id,
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="事实不存在")
+        await conn.execute(
+            "UPDATE memory_fact_cluster "
+            "SET source_fact_ids = array_remove(source_fact_ids, $1::bigint) "
+            "WHERE $1::bigint = ANY(source_fact_ids)",
+            fact_id,
+        )
     return dict(row)
 
 
-async def fetch_clusters_data(
-    backend, page: int, size: int, filters: dict
-) -> dict:
+async def fetch_clusters_data(backend, page: int, size: int, filters: dict) -> dict:
     """Fact cluster paginated browsing (persona source, includes confidence scores): raw query.
 
     filters holds the values after whitelist validation in the webui_store layer
@@ -194,7 +190,7 @@ async def fetch_clusters_data(
                    cardinality(source_fact_ids) AS source_fact_count
             FROM memory_fact_cluster {where}
             ORDER BY score DESC, updated_at DESC, id ASC
-            OFFSET ${len(params)+1} LIMIT ${len(params)+2}
+            OFFSET ${len(params) + 1} LIMIT ${len(params) + 2}
             """,
             *params,
             (page - 1) * size,
@@ -212,7 +208,11 @@ async def select_cluster_for_update(conn, cluster_id: int):
 
 
 async def update_cluster_row(
-    conn, cluster_id: int, statement: str, score, status: str,
+    conn,
+    cluster_id: int,
+    statement: str,
+    score,
+    status: str,
     statement_changed: bool,
 ) -> None:
     """Cluster correction UPDATE (PG: now() generates the timestamp)."""
@@ -312,4 +312,3 @@ async def update_relation_edge(backend, edge_id: int, new_status: str) -> dict:
     if row is None:
         raise HTTPException(status_code=404, detail="边不存在")
     return {**dict(row), "pre_status": cur["status"]}
-

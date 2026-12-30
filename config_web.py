@@ -21,9 +21,11 @@ Differences from the upstream nori version (KiraAI host semantics):
 
 from __future__ import annotations
 
+import hmac
 import json
 import math
 import re
+import secrets
 import types
 from typing import TYPE_CHECKING, Any, Literal, Union, get_args, get_origin
 
@@ -46,88 +48,190 @@ _SENSITIVE_KEY_RE = re.compile(r"password|api_key|apikey|token|secret|dsn|cookie
 # by kernel/merge_agent/encoder/circuit breaker from the same
 # LocalMemoryConfig instance, so saving takes effect immediately
 # (2026-09-11 hot-reload batch rework).
-_RESTART_FIELDS = frozenset({
-    "storage_backend", "sqlite_path",
-    "dsn", "pool_min", "pool_max", "db_command_timeout",
-    "embedding_model", "embedding_dims",
-    "recall_log_enabled", "recall_log_path",
-    "alias_enabled", "alias_variant_cap", "alias_stopwords",
-    # Assembled at startup: the kernel does read this switch per operation
-    # at runtime, but flipping off->on still requires re-initializing the
-    # client -- it looks like a hot-reloadable field but is not.
-    "rerank_enabled",
-})
+_RESTART_FIELDS = frozenset(
+    {
+        "storage_backend",
+        "sqlite_path",
+        "dsn",
+        "pool_min",
+        "pool_max",
+        "db_command_timeout",
+        "embedding_model",
+        "embedding_dims",
+        "recall_log_enabled",
+        "recall_log_path",
+        "alias_enabled",
+        "alias_variant_cap",
+        "alias_stopwords",
+        # Assembled at startup: the kernel does read this switch per operation
+        # at runtime, but flipping off->on still requires re-initializing the
+        # client -- it looks like a hot-reloadable field but is not.
+        "rerank_enabled",
+    }
+)
 
 # Settings-panel groups (aligned with the upstream nori version;
 # KiraAI-specific fields merged into the matching group)
 _CONFIG_GROUPS: list[tuple[str, str, tuple[str, ...]]] = [
-    ("conn", "连接与存储", (
-        "storage_backend", "sqlite_path", "dsn", "pool_min", "pool_max",
-        "db_command_timeout",
-    )),
-    ("embed", "Embedding 与补算", (
-        "embedding_model", "embedding_dims", "encode_input_max_chars",
-        "backfill_interval_seconds", "backfill_batch_size",
-    )),
-    ("retain", "写入触发", (
-        "retain_interval_group", "retain_interval_private", "flush_idle_s",
-    )),
-    ("merge", "合并 agent", (
-        "merge_interval_hours", "merge_batch_size", "candidate_top_k",
-        "llm_budget_per_cycle",
-    )),
-    ("scoring", "评分状态机", (
-        "score_start_high", "score_start_medium", "score_cap",
-        "promote_threshold", "demote_threshold", "decay_factor",
-        "decay_interval_days", "recent_expire_days", "recent_promote_threshold",
-        "naming_promote_threshold", "naming_prompt_enabled",
-        "commitment_expire_days",
-        "decay_requires_activity", "sticky_evidence_count", "pending_dead_days",
-        "anchor_profile_size",
-    )),
-    ("recall", "召回", (
-        "recall_top_k", "recall_relevance_threshold", "recall_max_tokens",
-        "recall_time_decay_enabled", "recall_time_decay_half_life_days",
-        "summary_recall_session_scoped", "topic_blacklist",
-        "rerank_enabled", "rerank_candidates", "rerank_sigmoid_enabled",
-        "recall_embed_timeout_ms", "recall_rerank_timeout_ms",
-        "recall_network_cooldown_seconds",
-    )),
-    ("quality", "召回质量与画像", (
-        "recall_hint_enabled", "recall_expansion_enabled",
-        "recall_expansion_recent_batches", "recall_exclude_history_window",
-        "dedup_similarity_threshold", "write_dedup_enabled",
-        "write_dedup_window", "write_dedup_threshold",
-        "recall_time_label_enabled", "recall_time_label_mode", "timezone",
-        "max_persona_profiles", "recall_log_enabled", "recall_log_path",
-    )),
-    ("alias", "实体别名", (
-        "alias_enabled", "alias_variant_cap", "alias_stopwords",
-    )),
-    ("relation", "关系提取与注入", (
-        "relation_extract_enabled", "relation_bot_edge_min_evidence",
-        "relation_inject_enabled", "relation_inject_max_neighbors",
-        "relation_inject_max_profiles", "relation_inject_max_lines",
-        "relation_label_stopwords", "relation_audit_enabled",
-        "relation_audit_batch_size",
-    )),
+    (
+        "conn",
+        "连接与存储",
+        (
+            "storage_backend",
+            "sqlite_path",
+            "dsn",
+            "pool_min",
+            "pool_max",
+            "db_command_timeout",
+        ),
+    ),
+    (
+        "embed",
+        "Embedding 与补算",
+        (
+            "embedding_model",
+            "embedding_dims",
+            "encode_input_max_chars",
+            "backfill_interval_seconds",
+            "backfill_batch_size",
+        ),
+    ),
+    (
+        "retain",
+        "写入触发",
+        (
+            "retain_interval_group",
+            "retain_interval_private",
+            "flush_idle_s",
+        ),
+    ),
+    (
+        "merge",
+        "合并 agent",
+        (
+            "merge_interval_hours",
+            "merge_batch_size",
+            "candidate_top_k",
+            "llm_budget_per_cycle",
+        ),
+    ),
+    (
+        "scoring",
+        "评分状态机",
+        (
+            "score_start_high",
+            "score_start_medium",
+            "score_cap",
+            "promote_threshold",
+            "demote_threshold",
+            "decay_factor",
+            "decay_interval_days",
+            "recent_expire_days",
+            "recent_promote_threshold",
+            "naming_promote_threshold",
+            "naming_prompt_enabled",
+            "commitment_expire_days",
+            "decay_requires_activity",
+            "sticky_evidence_count",
+            "pending_dead_days",
+            "anchor_profile_size",
+        ),
+    ),
+    (
+        "recall",
+        "召回",
+        (
+            "recall_top_k",
+            "recall_relevance_threshold",
+            "recall_max_tokens",
+            "recall_time_decay_enabled",
+            "recall_time_decay_half_life_days",
+            "summary_recall_session_scoped",
+            "topic_blacklist",
+            "rerank_enabled",
+            "rerank_candidates",
+            "rerank_sigmoid_enabled",
+            "recall_embed_timeout_ms",
+            "recall_rerank_timeout_ms",
+            "recall_network_cooldown_seconds",
+        ),
+    ),
+    (
+        "quality",
+        "召回质量与画像",
+        (
+            "recall_hint_enabled",
+            "recall_expansion_enabled",
+            "recall_expansion_recent_batches",
+            "recall_exclude_history_window",
+            "dedup_similarity_threshold",
+            "write_dedup_enabled",
+            "write_dedup_window",
+            "write_dedup_threshold",
+            "recall_time_label_enabled",
+            "recall_time_label_mode",
+            "timezone",
+            "max_persona_profiles",
+            "recall_log_enabled",
+            "recall_log_path",
+        ),
+    ),
+    (
+        "alias",
+        "实体别名",
+        (
+            "alias_enabled",
+            "alias_variant_cap",
+            "alias_stopwords",
+        ),
+    ),
+    (
+        "relation",
+        "关系提取与注入",
+        (
+            "relation_extract_enabled",
+            "relation_bot_edge_min_evidence",
+            "relation_inject_enabled",
+            "relation_inject_max_neighbors",
+            "relation_inject_max_profiles",
+            "relation_inject_max_lines",
+            "relation_label_stopwords",
+            "relation_audit_enabled",
+            "relation_audit_batch_size",
+        ),
+    ),
     ("hybrid", "混合检索", ("hybrid_search_enabled", "hybrid_rrf_k")),
-    ("rollout", "滚动补回", (
-        "recent_rollout_enabled", "recent_rollout_batches",
-        "recent_rollout_max_chars",
-    )),
-    ("cross_session", "跨会话摘要", (
-        "cross_session_summary_enabled", "cross_session_summary_top_k",
-        "cross_session_summary_max_chars",
-        "cross_session_summary_max_age_days",
-    )),
-    ("lifecycle", "摘要生命周期", (
-        "summary_lifecycle_enabled", "summary_lifecycle_grace_days",
-        "summary_lifecycle_half_life_days",
-        "summary_lifecycle_reinforce_window_days",
-        "summary_lifecycle_interval_days",
-        "summary_lifecycle_reinforce_on_recall",
-    )),
+    (
+        "rollout",
+        "滚动补回",
+        (
+            "recent_rollout_enabled",
+            "recent_rollout_batches",
+            "recent_rollout_max_chars",
+        ),
+    ),
+    (
+        "cross_session",
+        "跨会话摘要",
+        (
+            "cross_session_summary_enabled",
+            "cross_session_summary_top_k",
+            "cross_session_summary_max_chars",
+            "cross_session_summary_max_age_days",
+        ),
+    ),
+    (
+        "lifecycle",
+        "摘要生命周期",
+        (
+            "summary_lifecycle_enabled",
+            "summary_lifecycle_grace_days",
+            "summary_lifecycle_half_life_days",
+            "summary_lifecycle_reinforce_window_days",
+            "summary_lifecycle_interval_days",
+            "summary_lifecycle_reinforce_on_recall",
+        ),
+    ),
     ("breaker", "DB 熔断", ("failure_threshold", "recovery_seconds")),
     ("tools", "主动工具", ("tool_scope_locked", "memory_tools_enabled")),
 ]
@@ -285,6 +389,15 @@ def unmask_values(new: dict, current: dict) -> dict:
     return out
 
 
+_REVISION_KEY = secrets.token_bytes(32)
+
+
+def revision(host_values: dict) -> str:
+    """Bind a settings page to the full saved state, including masked fields."""
+    raw = json.dumps(host_values, sort_keys=True, separators=(",", ":")).encode()
+    return hmac.digest(_REVISION_KEY, raw, "sha256").hex()
+
+
 def build_payload(host_values: dict) -> dict:
     """Assemble the data section of GET /memory/config (schema + groups + masked current values)."""
     schema = config_schema()
@@ -298,6 +411,7 @@ def build_payload(host_values: dict) -> dict:
         ],
         "schema": schema,
         "values": mask_values(values),
+        "revision": revision(host_values),
     }
 
 
@@ -356,19 +470,24 @@ def prepare_save(submitted: dict, host_values: dict) -> dict:
     # actually running on postgres — clearing it would silently switch to
     # sqlite, so it is blocked too. Only the sqlite backend (explicitly
     # declared, or auto with no dsn in the first place) passes.
-    effective_backend = str(
-        merged.get("storage_backend")
-        if merged.get("storage_backend") not in (None, "")
-        else host_values.get("storage_backend", "auto")
-        or "auto"
-    ).strip().lower()
+    effective_backend = (
+        str(
+            merged.get("storage_backend")
+            if merged.get("storage_backend") not in (None, "")
+            else host_values.get("storage_backend", "auto") or "auto"
+        )
+        .strip()
+        .lower()
+    )
     host_dsn = str(host_values.get("dsn") or "").strip()
     dsn_guard = effective_backend == "postgres" or (
         effective_backend == "auto" and bool(host_dsn)
     )
     if dsn_guard and "dsn" in merged and not str(merged.get("dsn") or "").strip():
-        raise SaveBlocked("dsn 不能清空（当前存储后端以数据库连接为存在前提；"
-                          "停用请用插件总开关，或切换 storage_backend=sqlite）")
+        raise SaveBlocked(
+            "dsn 不能清空（当前存储后端以数据库连接为存在前提；"
+            "停用请用插件总开关，或切换 storage_backend=sqlite）"
+        )
 
     # Validation / hot-update scope = current values ∪ defaults for
     # missing keys, then overlaid with submitted values (partial
@@ -402,7 +521,8 @@ def prepare_save(submitted: dict, host_values: dict) -> dict:
             # enforced (the validator message explains the illegal
             # combination) -- constraints are never blindly relaxed.
             touched = {
-                k for k in group
+                k
+                for k in group
                 if not _same_value(merged.get(k, baseline.get(k)), baseline.get(k))
             }
             if touched or not group:
@@ -451,8 +571,9 @@ def prepare_save(submitted: dict, host_values: dict) -> dict:
     }
 
 
-def persist_host_config(config_dir: "Path", plugin_id: str, changed: dict,
-                        current_host: dict) -> None:
+def persist_host_config(
+    config_dir: Path, plugin_id: str, changed: dict, current_host: dict
+) -> None:
     """Merge changes into the host config file (PLUGIN_CONFIG_DIR/<pid>.json).
 
     Consistent with the host update_plugin_config disk behavior (read the

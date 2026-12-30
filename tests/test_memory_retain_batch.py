@@ -37,9 +37,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import contextlib
+
 from test_noriflow_memory import (  # noqa: E402
     FakeCtx,
-    FakeDB,
     FakeSession,
     _ready_plugin,
     make_msg,
@@ -82,7 +83,8 @@ def _spy_encode(inst, sink: list) -> None:
 def _pending_sqls(inst) -> list:
     """Pending-table SQL calls (INSERT / DELETE)."""
     return [
-        sql for kind, sql, _args in inst._db.pool.conn.sqls
+        sql
+        for kind, sql, _args in inst._db.pool.conn.sqls
         if kind == "execute" and "memory_retain_pending" in sql
     ]
 
@@ -128,9 +130,7 @@ class TestRetainBatchGating(unittest.TestCase):
 
         asyncio.run(scenario())
         self.assertEqual(len(captured), 3, "群聊逐轮编码，每次一轮")
-        self.assertEqual(
-            _pending_sqls(inst), [], "群聊逐轮路径不写 pending 表"
-        )
+        self.assertEqual(_pending_sqls(inst), [], "群聊逐轮路径不写 pending 表")
 
     def test_private_interval_one_keeps_per_turn_encoding(self):
         """Private chat with interval=1 also takes the per-turn path
@@ -462,9 +462,6 @@ class TestRetainBatchRecovery(unittest.TestCase):
         self.assertEqual(len(captured), 1, "停机前未满批应被强制编码")
 
 
-import json  # noqa: E402  (kept at the bottom to keep the header imports tidy)
-
-
 class TestRetainBatchSQLiteBackend(unittest.TestCase):
     """Real production-path roundtrip (SQLite backend): migration 013 +
     pending-table reads/writes.
@@ -690,7 +687,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
 
             asyncio.run(scenario())
 
-
     def test_r1_delete_failure_does_not_escape_task(self):
         """R1: a delete failure on the success path must not end the
         encode task with an exception (DB jitter fallback)."""
@@ -710,9 +706,7 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
                 results += await asyncio.gather(
                     *inst._retain_tasks, return_exceptions=True
                 )
-            results += await asyncio.gather(
-                *inst._retain_tasks, return_exceptions=True
-            )
+            results += await asyncio.gather(*inst._retain_tasks, return_exceptions=True)
             return results
 
         results = asyncio.run(scenario())
@@ -782,7 +776,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
 
         asyncio.run(scenario())
 
-
     def test_n1_older_snapshot_does_not_overwrite_newer_row(self):
         """N1: UPSERT timestamp guard -- an older snapshot must not
         overwrite a newer row."""
@@ -832,16 +825,18 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
                 newer_ts = rows[0]["updated_at"]
                 # Simulate out-of-order arrival: an older snapshot
                 # arrives later (earlier timestamp)
-                older = (
-                    datetime.now(timezone.utc) - timedelta(minutes=5)
-                ).isoformat(timespec="microseconds")
+                older = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(
+                    timespec="microseconds"
+                )
                 async with db.pool.acquire() as conn:
                     await conn.execute(
                         "INSERT INTO memory_retain_pending(session_key,payload,updated_at) "
                         "VALUES ($1,$2,$3) ON CONFLICT(session_key) DO UPDATE SET "
                         "payload=excluded.payload, updated_at=excluded.updated_at "
                         "WHERE excluded.updated_at > memory_retain_pending.updated_at",
-                        sid, json.dumps({"batch_lines": ["旧内容"]}), older,
+                        sid,
+                        json.dumps({"batch_lines": ["旧内容"]}),
+                        older,
                     )
                 async with db.pool.acquire() as conn:
                     rows = await conn.fetch(
@@ -883,9 +878,7 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
             "\n".join(pending.batch_lines),
             "停机后那一轮必须保留在批次里",
         )
-        inserts = [
-            s for s in _pending_sqls(inst) if s.lstrip().startswith("INSERT")
-        ]
+        inserts = [s for s in _pending_sqls(inst) if s.lstrip().startswith("INSERT")]
         self.assertGreaterEqual(len(inserts), 2, "停机后那一轮应尽力落表行")
 
     def test_n3_interval_switch_merges_residual_batch(self):
@@ -983,11 +976,8 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
                 inst._db.pool = original_pool
 
         asyncio.run(scenario())
-        inserts = [
-            s for s in _pending_sqls(inst) if s.lstrip().startswith("INSERT")
-        ]
+        inserts = [s for s in _pending_sqls(inst) if s.lstrip().startswith("INSERT")]
         self.assertEqual(inserts, [], "无未编码数据时不得写残留行")
-
 
     def test_p1_snapshot_write_does_not_block_turn_signal(self):
         """P1: snapshot writes must not block the turn-complete signal
@@ -1069,7 +1059,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
 
         asyncio.run(scenario())
 
-
     def test_q1_restore_precedes_signal_subscription(self):
         """Q1: snapshot restore must precede turn-complete signal
         subscription (turns arriving during restore are not
@@ -1091,7 +1080,9 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
             mod.NoriflowMemoryPlugin._restore_retain_pending = original
 
         self.assertEqual(
-            observed, [0], "快照恢复期间不得已订阅回合完成信号（恢复会覆盖内存 pending）"
+            observed,
+            [0],
+            "快照恢复期间不得已订阅回合完成信号（恢复会覆盖内存 pending）",
         )
         self.assertTrue(
             ctx.event_bus.subs.get("session_memory_updated"), "恢复完成后必须订阅信号"
@@ -1156,7 +1147,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
         self.assertEqual(
             int(getattr(merged, "_retain_rounds", 0)), 3, "两批次轮数应相加"
         )
-
 
     def test_s1_snapshot_merges_chronologically_after_older_reseat(self):
         """S1: after an older batch fails and reseats, the table-row
@@ -1252,7 +1242,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
         self.assertEqual(merged.batch_lines, ["A1", "C1"], "较旧批次须在前")
         self.assertEqual(merged.history_lines, ["前置上下文"], "历史窗口取较旧批次")
 
-
     def test_t1_failed_flag_lands_on_kept_pending_object(self):
         """T1: the failure flag must land on the object actually left
         in the pending slot (merging creates a new object)."""
@@ -1341,7 +1330,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
 
         sig = inspect.signature(mod.NoriflowMemoryPlugin._do_retain)
         self.assertIs(sig.parameters["durable"].default, False)
-
 
     def test_w1_restore_failure_triggers_retry_before_save(self):
         """W1: after a restore failure, re-restore before saving;
@@ -1441,9 +1429,7 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
             await inst._save_retain_pending(sid)
 
         asyncio.run(scenario())
-        inserts = [
-            s for s in _pending_sqls(inst) if s.lstrip().startswith("INSERT")
-        ]
+        inserts = [s for s in _pending_sqls(inst) if s.lstrip().startswith("INSERT")]
         self.assertEqual(inserts, [], "补恢复失败时不得写表行（会覆盖未回灌的旧行）")
         self.assertTrue(
             inst._retain_restore_failed, "恢复仍失败时标记须保持（下次保存继续补恢复）"
@@ -1456,7 +1442,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
         inst._retain_stopping = True
         asyncio.run(inst._initialize_services(inst._db, inst._config))
         self.assertFalse(inst._retain_stopping, "装配期必须复位停机标志")
-
 
     def test_y1_concurrent_restore_retry_is_serialized(self):
         """Y1: concurrent re-restores must serialize (otherwise the
@@ -1547,7 +1532,11 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
         class _StubConn:
             async def fetch(self, sql, *args):
                 return [
-                    {"session_key": sid, "payload": json.dumps(payload), "updated_at": ts}
+                    {
+                        "session_key": sid,
+                        "payload": json.dumps(payload),
+                        "updated_at": ts,
+                    }
                 ]
 
         class _StubAcquire:
@@ -1582,7 +1571,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
             int(getattr(first, "_retain_rounds", 0)),
             "补恢复不得让轮数虚高（会提前落库）",
         )
-
 
     def test_z1_slow_call_sentinel_logs_warning(self):
         """Z1: a call exceeding the duration threshold must escalate to
@@ -1625,7 +1613,9 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
             kernel._build_injection_text_impl = original_impl
 
         warnings = [
-            r for r in records if r.levelno >= logging.WARNING and "慢调用" in r.getMessage()
+            r
+            for r in records
+            if r.levelno >= logging.WARNING and "慢调用" in r.getMessage()
         ]
         self.assertTrue(warnings, "超阈值调用必须升级 WARNING（慢查询哨兵）")
 
@@ -1641,7 +1631,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
         # (otherwise the success path's _drop_inflight runs)
         self.assertIn("failing_encode", src)
         self.assertIn("retain_encoded = failing_encode", src)
-
 
     def test_x3_merged_residual_batch_is_backed_up_to_table(self):
         """X3: the interval<=1 residual-merge path must persist the
@@ -1724,7 +1713,11 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
         class _StubConn:
             async def fetch(self, sql, *args):
                 return [
-                    {"session_key": sid, "payload": json.dumps(payload), "updated_at": old_ts}
+                    {
+                        "session_key": sid,
+                        "payload": json.dumps(payload),
+                        "updated_at": old_ts,
+                    }
                 ]
 
         class _StubAcquire:
@@ -1773,7 +1766,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
             dm.sid, inst._retain_pending_at, "残留出槽后不得留悬空的龄期键"
         )
 
-
     def test_bb1_snapshot_merge_failure_keeps_row(self):
         """BB1: a snapshot-merge exception on the success path must not
         escape the task, and the table row must be conservatively
@@ -1807,9 +1799,7 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
             await inst._do_retain(inst._retain_pending[sid], sid, set(), True)
 
         asyncio.run(scenario())
-        deletes = [
-            s for s in _pending_sqls(inst) if s.lstrip().startswith("DELETE")
-        ]
+        deletes = [s for s in _pending_sqls(inst) if s.lstrip().startswith("DELETE")]
         self.assertEqual(deletes, [], "合并失败时不得删表行（删了会丢未编码内容）")
 
     def test_bb2_dirty_rounds_is_clamped(self):
@@ -1871,7 +1861,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
         merged = asyncio.run(scenario())
         self.assertIsNotNone(merged, "混合时区不得让快照链路抛异常")
         self.assertEqual(len(merged.batch_lines), 2, "两批内容都在")
-
 
     def test_cc1_restore_does_not_rollback_newer_row_ts(self):
         """CC1: refill must not pull a registered newer row timestamp
@@ -1992,7 +1981,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
             "任一输入带标记，合并结果都必须带",
         )
 
-
     def test_dd1_scalar_container_payload_is_handled(self):
         """DD1: a scalar container field in the payload must not be
         iterated per char or raise (the whole row should not be
@@ -2035,7 +2023,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
             }
         )
         self.assertEqual(ok_state.batch_lines, ["有效内容"])
-
 
     def test_ee1_missing_timestamp_does_not_drop_row(self):
         """EE1: a payload missing timestamp must not raise KeyError
@@ -2219,7 +2206,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
         ]
         self.assertTrue(deletes, "写后复查发现无未编码数据时须删掉残留行")
 
-
     def test_ff1_stopping_turn_is_not_dropped_by_ready_gate(self):
         """FF1: a turn arriving during shutdown must reach the stopping
         branch (not be swallowed by the _ready gate)."""
@@ -2267,9 +2253,7 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
                 "failed": True,
             }
         )
-        self.assertTrue(
-            getattr(state, "_retain_failed", False), "恢复后须读回失败标记"
-        )
+        self.assertTrue(getattr(state, "_retain_failed", False), "恢复后须读回失败标记")
         payload = inst._retain_payload(state)
         self.assertTrue(payload.get("failed"), "payload 须带失败标记")
         # A clean batch does not carry the flag
@@ -2288,7 +2272,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
             }
         )
         self.assertFalse(inst._retain_payload(plain).get("failed"))
-
 
     def test_gg1_broken_row_does_not_abort_restore_loop(self):
         """GG1: one broken row skips only itself and must not abort the
@@ -2317,10 +2300,16 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
                 return [
                     # Broken row: raises on session_key access (merge/
                     # age computation could raise the same way)
-                    {"session_key": _BadKey(), "payload": json.dumps(good_payload),
-                     "updated_at": datetime.now(timezone.utc).isoformat()},
-                    {"session_key": good_sid, "payload": json.dumps(good_payload),
-                     "updated_at": datetime.now(timezone.utc).isoformat()},
+                    {
+                        "session_key": _BadKey(),
+                        "payload": json.dumps(good_payload),
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                    },
+                    {
+                        "session_key": good_sid,
+                        "payload": json.dumps(good_payload),
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                    },
                 ]
 
         class _StubAcquire:
@@ -2355,7 +2344,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
         self.assertEqual(inst._retain_flush_idle_s(), 1800.0)
         inst._config.flush_idle_s = 60
         self.assertEqual(inst._retain_flush_idle_s(), 60.0)
-
 
     def test_hh1_nan_config_value_does_not_break_assembly(self):
         """HH1: NaN/±inf config values must not fail assembly (a gt/ge
@@ -2406,14 +2394,13 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
             "asyncio.create_task", src, "不得再手搓一套建任务逻辑（两处易不同步）"
         )
 
-
     def test_ii1_overflow_config_values_do_not_break_assembly(self):
         """II1: OverflowError dirty values must not fail assembly
         (float(10**400)/int(inf))."""
         cfg = mod._build_config(
             {
                 "dsn": DSN,
-                "flush_idle_s": 10 ** 400,
+                "flush_idle_s": 10**400,
                 "backfill_interval_seconds": float("inf"),
                 "pool_max": float("inf"),
             }
@@ -2426,11 +2413,10 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
         """II2: runtime dirty thresholds must not kill the sweep
         coroutine (_retain_flush_idle_s does not raise)."""
         inst, _ = _ready_plugin(mod, cfg=_cfg(private=5))
-        inst._config.flush_idle_s = 10 ** 400
+        inst._config.flush_idle_s = 10**400
         self.assertEqual(inst._retain_flush_idle_s(), 1800.0)
         inst._config.flush_idle_s = float("inf")
         self.assertEqual(inst._retain_flush_idle_s(), 1800.0)
-
 
     def test_jj1_infinite_interval_does_not_drop_turn(self):
         """JJ1: a hot switch setting the interval to inf makes int()
@@ -2476,13 +2462,14 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
         timeout (shutdown closeout would cut that turn)."""
         import inspect
 
-        src = inspect.getsource(mod.NoriflowMemoryPlugin._on_session_memory_updated_impl)
+        src = inspect.getsource(
+            mod.NoriflowMemoryPlugin._on_session_memory_updated_impl
+        )
         self.assertRegex(
             src,
             r"wait_for\(\s*self\._alias_upsert_batch",
             "别名 upsert 必须有界等待（否则慢 DB 会把 handler 拖到 DB 超时）",
         )
-
 
     def test_kk2_dirty_failed_field_does_not_mark_batch_failed(self):
         """KK2: a dirty failed field (the string "false") must not mark
@@ -2520,17 +2507,16 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
 
         src = inspect.getsource(mod.NoriflowMemoryPlugin.terminate)
         self.assertIn("time.monotonic()", src, "停机等待须用单调时钟")
-        self.assertNotIn(
-            "time.time() + 5.0", src, "不得用墙钟做停机等待预算"
-        )
-
+        self.assertNotIn("time.time() + 5.0", src, "不得用墙钟做停机等待预算")
 
     def test_ll1_alias_upsert_handlers_are_split(self):
         """LL1: the alias-upsert timeout (expected path) logs no stack;
         only real exceptions do."""
         import inspect
 
-        src = inspect.getsource(mod.NoriflowMemoryPlugin._on_session_memory_updated_impl)
+        src = inspect.getsource(
+            mod.NoriflowMemoryPlugin._on_session_memory_updated_impl
+        )
         self.assertNotIn(
             "except (asyncio.TimeoutError, Exception)",
             src,
@@ -2553,7 +2539,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
             '"恢复 %d 个 retain pending 快照"', src, "旧口径（行数当会话数）已误导"
         )
 
-
     def test_mm1_initialize_resets_handler_counter(self):
         """MM1: assembly must reset the in-flight handler count
         (terminate-timeout residue would make the next shutdown wait 5s
@@ -2562,7 +2547,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
         inst._retain_handler_active = 3
         asyncio.run(inst._initialize_services(inst._db, inst._config))
         self.assertEqual(inst._retain_handler_active, 0, "装配期必须复位在途计数")
-
 
     def test_nn1_snapshot_timestamp_never_goes_backwards(self):
         """NN1: snapshot write timestamps must be monotonic
@@ -2626,7 +2610,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
         self.assertGreaterEqual(active, 0, "在途 handler 计数不得为负")
         self.assertEqual(active, 0, "旧代 handler 收尾后新代计数应为 0")
 
-
     def test_oo1_out_of_range_field_falls_back_individually(self):
         """OO1: a single out-of-range config key falls back alone
         (other user config unchanged)."""
@@ -2634,7 +2617,7 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
             {
                 "dsn": DSN,
                 "storage_backend": "sqlite",
-                "pool_min": 0,          # out of range (ge=1)
+                "pool_min": 0,  # out of range (ge=1)
                 "backfill_interval_seconds": 120.0,  # valid value, kept
             }
         )
@@ -2664,7 +2647,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
         cancelled = asyncio.run(scenario())
         self.assertTrue(cancelled, "旧巡检协程必须被取消（否则泄漏到下次停机）")
         self.assertIsNotNone(inst._retain_sweep_task, "新巡检协程须正常建立")
-
 
     def test_pp1_restore_merge_uses_anchor_order(self):
         """PP1: restore merging must order by content anchor
@@ -2786,7 +2768,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
         self.assertIn("row_ts.timestamp()", src, "龄期须由行时间戳换算")
         self.assertNotIn("self._row_age_seconds(row)", src, "不得用两套时钟换算龄期")
 
-
     def test_qq1_sweep_interval_read_is_guarded(self):
         """QQ1: the sweep-interval read must be inside the try
         (unexpected exceptions must not kill the sweep coroutine)."""
@@ -2832,10 +2813,8 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
                 if state["n"] >= 2:
                     break
             task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await task
-            except asyncio.CancelledError:
-                pass
             return state["n"]
 
         try:
@@ -2870,7 +2849,6 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
             "恢复之前必须先取消旧巡检协程（否则旧巡检会与恢复交错，重复编码）",
         )
         self.assertTrue(old_sweep.cancelled() or old_sweep.done())
-
 
     def test_ss1_restore_skips_stale_snapshot_of_same_batch(self):
         """SS1: when the table row is an older snapshot of the
@@ -2967,15 +2945,15 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
             await inst._stop_retain_backgrounds(task_timeout=0.05)
             return state
 
-        state = asyncio.run(scenario())
+        asyncio.run(scenario())
         self.assertNotIn(sid, inst._retain_inflight, "在途登记须清空")
         pending = inst._retain_pending.get(sid)
         self.assertIsNotNone(pending, "被取消的批次必须回座到 pending（可重试）")
         self.assertIn("在途内容", "\n".join(pending.batch_lines))
         self.assertTrue(
-            getattr(pending, "_retain_failed", False), "回座批次须标记失败（不与新轮次混批）"
+            getattr(pending, "_retain_failed", False),
+            "回座批次须标记失败（不与新轮次混批）",
         )
-
 
     def test_tt1_reassembly_waits_for_old_handler_before_restore(self):
         """TT1: reassembly must first wait for the old-generation
@@ -3053,15 +3031,11 @@ class TestRetainBatchReviewFixes(unittest.TestCase):
                 results += await asyncio.gather(
                     *inst._retain_tasks, return_exceptions=True
                 )
-            results += await asyncio.gather(
-                *inst._retain_tasks, return_exceptions=True
-            )
+            results += await asyncio.gather(*inst._retain_tasks, return_exceptions=True)
             return results
 
         results = asyncio.run(scenario())
-        self.assertTrue(
-            results, "用例必须真的触发编码任务（否则断言空跑）"
-        )
+        self.assertTrue(results, "用例必须真的触发编码任务（否则断言空跑）")
         self.assertFalse(
             [r for r in results if isinstance(r, BaseException)],
             "失败回座异常不得冒出编码任务（否则是没人 retrieve 的任务异常）",
@@ -3142,13 +3116,20 @@ class TestMultiReviewFixes(unittest.TestCase):
         line_u2 = mod.format_history_message(
             speaker_name="u2", content="u2 的正常发言", user_id="u2"
         )
-        state = inst._retain_state_from_payload({
-            "session_id": "778899", "platform": "napcat", "group_id": "778899",
-            "user_id": "u1", "timestamp": datetime.now().isoformat(),
-            "participants": [["napcat", "u1"], ["napcat", "u2"]],
-            "history_lines": [], "batch_lines": [line_u1, line_u2],
-            "bot_lines": [], "rounds": 2,
-        })
+        state = inst._retain_state_from_payload(
+            {
+                "session_id": "778899",
+                "platform": "napcat",
+                "group_id": "778899",
+                "user_id": "u1",
+                "timestamp": datetime.now().isoformat(),
+                "participants": [["napcat", "u1"], ["napcat", "u2"]],
+                "history_lines": [],
+                "batch_lines": [line_u1, line_u2],
+                "bot_lines": [],
+                "rounds": 2,
+            }
+        )
         inst._retain_pending[sid] = state
 
         async def scenario():
@@ -3188,13 +3169,20 @@ class TestMultiReviewFixes(unittest.TestCase):
         line_u2 = mod.format_history_message(
             speaker_name="u2", content="u2 的正常发言", user_id="u2"
         )
-        state = inst._retain_state_from_payload({
-            "session_id": "778899", "platform": "napcat", "group_id": "778899",
-            "user_id": "u1", "timestamp": datetime.now().isoformat(),
-            "participants": [["napcat", "u1"], ["napcat", "u2"]],
-            "history_lines": [], "batch_lines": [line_u1, line_u2],
-            "bot_lines": [], "rounds": 2,
-        })
+        state = inst._retain_state_from_payload(
+            {
+                "session_id": "778899",
+                "platform": "napcat",
+                "group_id": "778899",
+                "user_id": "u1",
+                "timestamp": datetime.now().isoformat(),
+                "participants": [["napcat", "u1"], ["napcat", "u2"]],
+                "history_lines": [],
+                "batch_lines": [line_u1, line_u2],
+                "bot_lines": [],
+                "rounds": 2,
+            }
+        )
         inst._retain_inflight[sid] = [state]
 
         async def scenario():
@@ -3227,7 +3215,9 @@ class TestMultiReviewFixes(unittest.TestCase):
                 await release.wait()
 
             inst._alias_upsert_batch = alias
-            turn = asyncio.create_task(_turn(inst, ctx, dm, "擦除前发出的一轮", "stale1"))
+            turn = asyncio.create_task(
+                _turn(inst, ctx, dm, "擦除前发出的一轮", "stale1")
+            )
             await entered.wait()
             await inst._erase_retain_for_user("napcat", "u1")
             release.set()
@@ -3238,12 +3228,20 @@ class TestMultiReviewFixes(unittest.TestCase):
 
     def test_pending_payload_nul_is_jsonb_safe_without_mutating_live_state(self):
         inst, _ = _ready_plugin(mod, cfg=_cfg())
-        state = inst._retain_state_from_payload({
-            "session_id": "10086", "platform": "napcat", "group_id": "",
-            "user_id": "u1", "timestamp": datetime.now().isoformat(),
-            "participants": [["napcat", "u1"]], "history_lines": ["history\x00"],
-            "batch_lines": ["body\x00"], "bot_lines": ["bot\x00"], "rounds": 1,
-        })
+        state = inst._retain_state_from_payload(
+            {
+                "session_id": "10086",
+                "platform": "napcat",
+                "group_id": "",
+                "user_id": "u1",
+                "timestamp": datetime.now().isoformat(),
+                "participants": [["napcat", "u1"]],
+                "history_lines": ["history\x00"],
+                "batch_lines": ["body\x00"],
+                "bot_lines": ["bot\x00"],
+                "rounds": 1,
+            }
+        )
         encoded = json.dumps(inst._retain_payload(state))
         self.assertNotIn("\\u0000", encoded)
         self.assertEqual(state.batch_lines, ["body\x00"])
@@ -3276,14 +3274,19 @@ class TestMultiReviewFixes(unittest.TestCase):
 
     def test_user_erase_cancels_inflight_and_removes_pending_backup(self):
         import tempfile
+
         inst, ctx = _ready_plugin(mod, cfg=_cfg(private=5))
         dm = FakeSession(sid="10086", stype="dm", adapter="napcat")
 
         async def scenario(path):
-            config = mod.LocalMemoryConfig(storage_backend="sqlite", sqlite_path=path, embedding_dims=4)
+            config = mod.LocalMemoryConfig(
+                storage_backend="sqlite", sqlite_path=path, embedding_dims=4
+            )
             db = mod.SQLiteMemoryDatabase(config)
             await db.connect()
-            await db.apply_migrations(Path(__file__).resolve().parent.parent / "migrations_sqlite")
+            await db.apply_migrations(
+                Path(__file__).resolve().parent.parent / "migrations_sqlite"
+            )
             inst._db, inst._backend_name = db, "sqlite"
             encoded, cancelled = asyncio.Event(), asyncio.Event()
 

@@ -10,7 +10,21 @@ CREATE INDEX IF NOT EXISTS idx_mcs_search_text_null
 -- P3-i: idx_mea_name (b-tree on name) supports no query path — pure write
 -- amplification. Replace it with an owner+recency index that serves the
 -- canonical-name lookups (fetch_alias_names_by_owner owner filter).
-DROP INDEX IF EXISTS idx_mea_name;
+-- Only retire an index owned by the expected table in its own schema.
+DO $migration$
+DECLARE
+    target_schema text;
+BEGIN
+    SELECT n.nspname INTO target_schema
+    FROM pg_catalog.pg_index i
+    JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE i.indrelid = 'memory_entity_alias'::regclass AND c.relname = 'idx_mea_name';
+    IF target_schema IS NOT NULL THEN
+        EXECUTE format('DROP INDEX %I.%I', target_schema, 'idx_mea_name');
+    END IF;
+END
+$migration$;
 CREATE INDEX IF NOT EXISTS idx_mea_owner_seen
     ON memory_entity_alias (platform, user_id, last_seen DESC);
 

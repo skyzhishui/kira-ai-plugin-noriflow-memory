@@ -31,10 +31,10 @@ not participating in recall), without blocking retain.
 
 from __future__ import annotations
 
-from core.logging_manager import get_logger
-
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
+
+from core.logging_manager import get_logger
 
 from .clients import FastLlmExit
 from .contracts import EncodedFact
@@ -53,8 +53,14 @@ logger = get_logger("noriflow_memory.encoder", "cyan")
 # timeliness))
 _VALID_CATEGORIES = frozenset(
     {
-        "identity", "stable", "preference", "commitment",
-        "interaction", "naming", "recent", "uncertain",
+        "identity",
+        "stable",
+        "preference",
+        "commitment",
+        "interaction",
+        "naming",
+        "recent",
+        "uncertain",
     }
 )
 # confidence value domain
@@ -162,8 +168,14 @@ _ENCODE_RESULT_SCHEMA = {
                     "category": {
                         "type": "string",
                         "enum": [
-                            "identity", "stable", "preference", "commitment",
-                            "interaction", "naming", "recent", "uncertain",
+                            "identity",
+                            "stable",
+                            "preference",
+                            "commitment",
+                            "interaction",
+                            "naming",
+                            "recent",
+                            "uncertain",
                         ],
                     },
                     "statement": {"type": "string", "description": "简短中文陈述句"},
@@ -183,12 +195,30 @@ _ENCODE_RESULT_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "subject_user_id": {"type": "string", "description": "关系持有方平台用户ID"},
-                    "subject_display_name": {"type": "string", "description": "关系持有方显示名"},
-                    "object_user_id": {"type": "string", "description": "关系对象平台用户ID"},
-                    "object_display_name": {"type": "string", "description": "关系对象显示名"},
-                    "label": {"type": "string", "description": "2-8字中文关系短语，原文词形"},
-                    "statement": {"type": "string", "description": "一句完整中文陈述句"},
+                    "subject_user_id": {
+                        "type": "string",
+                        "description": "关系持有方平台用户ID",
+                    },
+                    "subject_display_name": {
+                        "type": "string",
+                        "description": "关系持有方显示名",
+                    },
+                    "object_user_id": {
+                        "type": "string",
+                        "description": "关系对象平台用户ID",
+                    },
+                    "object_display_name": {
+                        "type": "string",
+                        "description": "关系对象显示名",
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "2-8字中文关系短语，原文词形",
+                    },
+                    "statement": {
+                        "type": "string",
+                        "description": "一句完整中文陈述句",
+                    },
                     "confidence": {"type": "string", "enum": ["high", "medium"]},
                 },
                 "required": ["subject_user_id", "object_user_id", "label", "statement"],
@@ -218,11 +248,11 @@ class MemoryEncoder:
     def __init__(
         self,
         llm: FastLlmExit,
-        prompt_dir: Optional[str | Path] = None,
+        prompt_dir: str | Path | None = None,
         input_max_chars: int = 0,
         relations_enabled: bool = False,
         naming_enabled: bool = True,
-        config: Optional["LocalMemoryConfig"] = None,
+        config: LocalMemoryConfig | None = None,
     ) -> None:
         """Initialize the encoder.
 
@@ -258,7 +288,9 @@ class MemoryEncoder:
                 params are the default fallback.
         """
         self.llm = llm
-        self.prompt_dir = Path(prompt_dir or (Path(__file__).resolve().parent / "prompts"))
+        self.prompt_dir = Path(
+            prompt_dir or (Path(__file__).resolve().parent / "prompts")
+        )
         self._config = config
         self._static_input_max_chars = max(int(input_max_chars or 0), 0)
         self._static_relations_enabled = bool(relations_enabled)
@@ -352,7 +384,9 @@ class MemoryEncoder:
         # backfill pass) -- a half-sentence summary is never written as a
         # complete memory
         for attempt in (1, 2):
-            result = await self._encode_once(conversation_text, bot_nickname, bot_user_id)
+            result = await self._encode_once(
+                conversation_text, bot_nickname, bot_user_id
+            )
             if result is None:
                 return conversation_text, [], [], False
             summary, facts, relations = result
@@ -371,14 +405,19 @@ class MemoryEncoder:
                 )
                 return conversation_text, [], [], False
             return summary, facts, relations, True
-        return conversation_text, [], [], False  # pragma: no cover - loop always returns
+        return (
+            conversation_text,
+            [],
+            [],
+            False,
+        )  # pragma: no cover - loop always returns
 
     async def _encode_once(
         self,
         conversation_text: str,
         bot_nickname: str,
         bot_user_id: str,
-    ) -> Optional[tuple[str, list[EncodedFact], list[EncodedRelation]]]:
+    ) -> tuple[str, list[EncodedFact], list[EncodedRelation]] | None:
         """One encoding attempt: prompt render -> LLM -> parse -> payload.
 
         Returns:
@@ -474,7 +513,9 @@ class MemoryEncoder:
             else:
                 facts.append(fact)
         if discarded:
-            logger.warning("记忆编码丢弃 %d 条非法事实（共 %d 条）", discarded, len(raw_facts))
+            logger.warning(
+                "记忆编码丢弃 %d 条非法事实（共 %d 条）", discarded, len(raw_facts)
+            )
 
         raw_relations = payload.get("relations")
         if not isinstance(raw_relations, list):
@@ -489,12 +530,14 @@ class MemoryEncoder:
                 relations.append(rel)
         if rel_discarded:
             logger.warning(
-                "记忆编码丢弃 %d 条非法关系（共 %d 条）", rel_discarded, len(raw_relations)
+                "记忆编码丢弃 %d 条非法关系（共 %d 条）",
+                rel_discarded,
+                len(raw_relations),
             )
         return summary_text, facts, relations
 
     @staticmethod
-    def _parse_fact(item: object) -> Optional[EncodedFact]:
+    def _parse_fact(item: object) -> EncodedFact | None:
         """Parse a single fact dict into EncodedFact; return None for invalid fields.
 
         Statements longer than _FACT_STATEMENT_MAX_CHARS are truncated and

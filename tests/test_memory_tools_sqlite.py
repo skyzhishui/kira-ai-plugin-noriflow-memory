@@ -106,26 +106,39 @@ async def main_async() -> None:
         occurred = now - timedelta(days=1)
         row_id = await db.upsert_persona_fact_raw_for_apply(
             document_id=f"doc-{text[:8]}-{uid}",
-            platform="napcat", user_id=uid, related_user_ids=[],
-            display_name="", category=cat, statement=text,
-            confidence="high", session_id="s1", group_id="",
+            platform="napcat",
+            user_id=uid,
+            related_user_ids=[],
+            display_name="",
+            category=cat,
+            statement=text,
+            confidence="high",
+            session_id="s1",
+            group_id="",
             evidence_key=f"s1|{occurred.strftime('%Y-%m-%d')}",
-            occurred_at=occurred, embedding=_vec(1.0, 0.0, 0.0, 0.0),
+            occurred_at=occurred,
+            embedding=_vec(1.0, 0.0, 0.0, 0.0),
         )
         assert row_id is not None
         return row_id
 
     async def _merge_kwargs(fact_id: int) -> dict:
-        return dict(
-            fact_id=fact_id,
-            start_score=3.0, score_cap=10.0,
-            promote_threshold=10.0, recent_promote_threshold=4.0,
-        )
+        return {
+            "fact_id": fact_id,
+            "start_score": 3.0,
+            "score_cap": 10.0,
+            "promote_threshold": 10.0,
+            "recent_promote_threshold": 4.0,
+        }
 
     # ---- memory_write direct-write: upsert -> create -> replace ----
     fid1 = await _raw("小周不吃辣")
     out = await db.apply_fact_merge(action="create", **await _merge_kwargs(fid1))
-    check("write_create_cluster", out.get("action") == "create" and out.get("cluster_id") > 0, str(out))
+    check(
+        "write_create_cluster",
+        out.get("action") == "create" and out.get("cluster_id") > 0,
+        str(out),
+    )
     cid1 = out["cluster_id"]
 
     fid2 = await _raw("小周其实能吃辣")
@@ -133,7 +146,11 @@ async def main_async() -> None:
         action="replace", cluster_id=cid1, **await _merge_kwargs(fid2)
     )
     cid2 = out.get("cluster_id")
-    check("write_replace_inherits", out.get("action") == "replace" and cid2 != cid1, str(out))
+    check(
+        "write_replace_inherits",
+        out.get("action") == "replace" and cid2 != cid1,
+        str(out),
+    )
     owner = await db.fetch_cluster_owner(cid2)
     check("fetch_cluster_owner_hit", owner == ("napcat", "u1"), str(owner))
     check("fetch_cluster_owner_miss", await db.fetch_cluster_owner(999999) is None)
@@ -141,11 +158,19 @@ async def main_async() -> None:
     # Repeated upsert with the same document_id: DO UPDATE returns the
     # same row id (idempotency closes the loop)
     again = await db.upsert_persona_fact_raw_for_apply(
-        document_id=f"doc-小周不吃辣-u1",
-        platform="napcat", user_id="u1", related_user_ids=[],
-        display_name="", category="stable", statement="小周不吃辣",
-        confidence="high", session_id="s1", group_id="",
-        evidence_key="s1|x", occurred_at=now, embedding=_vec(1.0, 0.0, 0.0, 0.0),
+        document_id="doc-小周不吃辣-u1",
+        platform="napcat",
+        user_id="u1",
+        related_user_ids=[],
+        display_name="",
+        category="stable",
+        statement="小周不吃辣",
+        confidence="high",
+        session_id="s1",
+        group_id="",
+        evidence_key="s1|x",
+        occurred_at=now,
+        embedding=_vec(1.0, 0.0, 0.0, 0.0),
     )
     check("upsert_conflict_returns_id", again == fid1, f"{again} vs {fid1}")
 
@@ -155,15 +180,23 @@ async def main_async() -> None:
     # non-empty name still refreshes)
     async with db.pool.acquire() as conn:
         await conn.execute(
-            "UPDATE memory_persona_fact_raw SET display_name = '小周'"
-            " WHERE id = $1", fid1,
+            "UPDATE memory_persona_fact_raw SET display_name = '小周' WHERE id = $1",
+            fid1,
         )
     await db.upsert_persona_fact_raw_for_apply(
-        document_id=f"doc-小周不吃辣-u1",
-        platform="napcat", user_id="u1", related_user_ids=[],
-        display_name="", category="stable", statement="小周不吃辣",
-        confidence="high", session_id="s1", group_id="",
-        evidence_key="s1|x", occurred_at=now, embedding=_vec(1.0, 0.0, 0.0, 0.0),
+        document_id="doc-小周不吃辣-u1",
+        platform="napcat",
+        user_id="u1",
+        related_user_ids=[],
+        display_name="",
+        category="stable",
+        statement="小周不吃辣",
+        confidence="high",
+        session_id="s1",
+        group_id="",
+        evidence_key="s1|x",
+        occurred_at=now,
+        embedding=_vec(1.0, 0.0, 0.0, 0.0),
     )
     async with db.pool.acquire() as conn:
         row = await conn.fetchrow(
@@ -176,11 +209,19 @@ async def main_async() -> None:
         f"display_name={row['display_name']!r}（空串刷掉了既有名字）",
     )
     await db.upsert_persona_fact_raw_for_apply(
-        document_id=f"doc-小周不吃辣-u1",
-        platform="napcat", user_id="u1", related_user_ids=[],
-        display_name="周老板", category="stable", statement="小周不吃辣",
-        confidence="high", session_id="s1", group_id="",
-        evidence_key="s1|x", occurred_at=now, embedding=_vec(1.0, 0.0, 0.0, 0.0),
+        document_id="doc-小周不吃辣-u1",
+        platform="napcat",
+        user_id="u1",
+        related_user_ids=[],
+        display_name="周老板",
+        category="stable",
+        statement="小周不吃辣",
+        confidence="high",
+        session_id="s1",
+        group_id="",
+        evidence_key="s1|x",
+        occurred_at=now,
+        embedding=_vec(1.0, 0.0, 0.0, 0.0),
     )
     async with db.pool.acquire() as conn:
         row = await conn.fetchrow(
@@ -199,17 +240,27 @@ async def main_async() -> None:
     r = await db.cluster_status_op(cid2, "reactivate", platform="napcat", user_id="u1")
     check("op_reactivate", r.get("changed") and r.get("status") == "active", str(r))
     r = await db.cluster_status_op(cid2, "reactivate", platform="napcat", user_id="u1")
-    check("op_reactivate_idempotent_reject", not r.get("changed") and r.get("status") == "active", str(r))
+    check(
+        "op_reactivate_idempotent_reject",
+        not r.get("changed") and r.get("status") == "active",
+        str(r),
+    )
     # Owner mismatch behaves the same as not-found (does not leak the
     # existence of other users' clusters)
     r = await db.cluster_status_op(cid2, "drop", platform="napcat", user_id="intruder")
-    check("op_owner_mismatch_opaque", not r.get("changed") and r.get("status") == "", str(r))
+    check(
+        "op_owner_mismatch_opaque",
+        not r.get("changed") and r.get("status") == "",
+        str(r),
+    )
     # replaced clusters cannot be revived: the read-back replaced_by
     # points to the successor
     r = await db.cluster_status_op(cid1, "reactivate", platform="napcat", user_id="u1")
     check(
         "op_replaced_points_successor",
-        not r.get("changed") and r.get("status") == "replaced" and r.get("replaced_by") == cid2,
+        not r.get("changed")
+        and r.get("status") == "replaced"
+        and r.get("replaced_by") == cid2,
         str(r),
     )
     r = await db.cluster_status_op(cid2, "dispute", platform="napcat", user_id="u1")
@@ -228,8 +279,10 @@ async def main_async() -> None:
     out = await db.apply_fact_merge(action="create", **await _merge_kwargs(fid3))
     cid3 = out["cluster_id"]
     rows = await db.search_fact_clusters(
-        query_vec=_vec(1.0, 0.0, 0.0, 0.0), limit=10,
-        platform="napcat", user_ids=["u1"],
+        query_vec=_vec(1.0, 0.0, 0.0, 0.0),
+        limit=10,
+        platform="napcat",
+        user_ids=["u1"],
     )
     check(
         "search_clusters_active_only",
@@ -237,8 +290,11 @@ async def main_async() -> None:
         str([(r["id"], r["status"]) for r in rows]),
     )
     rows_all = await db.search_fact_clusters(
-        query_vec=_vec(1.0, 0.0, 0.0, 0.0), limit=10,
-        platform="napcat", user_ids=["u1"], include_inactive=True,
+        query_vec=_vec(1.0, 0.0, 0.0, 0.0),
+        limit=10,
+        platform="napcat",
+        user_ids=["u1"],
+        include_inactive=True,
     )
     statuses = {r["status"] for r in rows_all}
     check(
@@ -247,8 +303,11 @@ async def main_async() -> None:
         str(statuses),
     )
     rows_cat = await db.search_fact_clusters(
-        query_vec=_vec(1.0, 0.0, 0.0, 0.0), limit=10,
-        platform="napcat", user_ids=["u1"], category="preference",
+        query_vec=_vec(1.0, 0.0, 0.0, 0.0),
+        limit=10,
+        platform="napcat",
+        user_ids=["u1"],
+        category="preference",
     )
     check(
         "search_clusters_category_filter",
@@ -256,8 +315,10 @@ async def main_async() -> None:
         str([(r["id"], r["category"]) for r in rows_cat]),
     )
     rows_other = await db.search_fact_clusters(
-        query_vec=_vec(1.0, 0.0, 0.0, 0.0), limit=10,
-        platform="napcat", user_ids=["someone-else"],
+        query_vec=_vec(1.0, 0.0, 0.0, 0.0),
+        limit=10,
+        platform="napcat",
+        user_ids=["someone-else"],
     )
     check("search_clusters_owner_scoped", rows_other == [], str(rows_other))
     # only_inactive: SQL side keeps only non-active clusters (memory_lookup
@@ -265,15 +326,80 @@ async def main_async() -> None:
     # candidate window, preventing false negatives from a fixed-multiple
     # pool)
     rows_mnt = await db.search_fact_clusters(
-        query_vec=_vec(1.0, 0.0, 0.0, 0.0), limit=10,
-        platform="napcat", user_ids=["u1"], only_inactive=True,
+        query_vec=_vec(1.0, 0.0, 0.0, 0.0),
+        limit=10,
+        platform="napcat",
+        user_ids=["u1"],
+        only_inactive=True,
     )
     mnt_statuses = {r["status"] for r in rows_mnt}
     check(
         "search_clusters_only_inactive",
-        mnt_statuses and mnt_statuses <= {"replaced", "dead",
-                                          "pending_uncertain"},
+        mnt_statuses and mnt_statuses <= {"replaced", "dead", "pending_uncertain"},
         str(mnt_statuses),
+    )
+
+    old = await db.fetch_cluster_replace_target(cid1)
+    check(
+        "replace_target_has_owner_and_successor",
+        old
+        == {
+            "platform": "napcat",
+            "user_id": "u1",
+            "status": "replaced",
+            "replaced_by": cid2,
+        },
+        str(old),
+    )
+    check(
+        "replace_target_missing", await db.fetch_cluster_replace_target(999999) is None
+    )
+    # Exercise both sides of the OR with colliding user ids and other owners.
+    expected = set()
+    for index, (platform, uid, status) in enumerate(
+        (
+            ("napcat", "impression", "active"),
+            ("napcat", "impression", "profiled"),
+            ("qq", "impression", "active"),
+            ("napcat", "other", "profiled"),
+            ("qq", "impression", "dead"),
+            ("napcat", "other", "dead"),
+        )
+    ):
+        fid = await _raw(f"测试印象{index}", uid=uid)
+        created = await db.apply_fact_merge(action="create", **await _merge_kwargs(fid))
+        cid = created["cluster_id"]
+        async with db.pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE memory_fact_cluster SET platform=$1, category='uncertain', "
+                "status=$2 WHERE id=$3",
+                platform,
+                status,
+                cid,
+            )
+        if index < 2:
+            expected.add(cid)
+    scoped = {
+        "query_vec": _vec(1.0, 0.0, 0.0, 0.0),
+        "limit": 20,
+        "platform": "napcat",
+        "user_ids": ["impression"],
+        "only_inactive": True,
+    }
+    check("inactive_default_preserved", not await db.search_fact_clusters(**scoped))
+    impressions = await db.search_fact_clusters(**scoped, include_active_uncertain=True)
+    check(
+        "lookup_scopes_both_branches",
+        {r["id"] for r in impressions} == expected,
+        str(impressions),
+    )
+    check(
+        "lookup_respects_category",
+        not await db.search_fact_clusters(
+            **scoped,
+            include_active_uncertain=True,
+            category="stable",
+        ),
     )
 
     # ---- kernel.write_fact end-to-end (real kernel + real db) ----
@@ -284,8 +410,11 @@ async def main_async() -> None:
         failure_threshold=5, recovery_seconds=1.0
     )
     kernel = kernel_mod.LocalMemoryKernel(
-        db=db, embedding_service=embedding,
-        circuit_breaker=breaker, config=config, bot_id="bot01",
+        db=db,
+        embedding_service=embedding,
+        circuit_breaker=breaker,
+        config=config,
+        bot_id="bot01",
     )
 
     async def _fake_vec(_text):
@@ -293,10 +422,15 @@ async def main_async() -> None:
         # returns None anyway; inject a deterministic vector so the create
         # path takes the embedded=True branch
         return [0.1, 0.2, 0.3, 0.4]
+
     kernel.embedding_service.embed_one = _fake_vec
     summary = await kernel.write_fact(
-        statement="小周养了一只橘猫", category="stable",
-        platform="napcat", session_id="s1", group_id="", user_id="u1",
+        statement="小周养了一只橘猫",
+        category="stable",
+        platform="napcat",
+        session_id="s1",
+        group_id="",
+        user_id="u1",
     )
     check(
         "kernel_write_fact_create",
@@ -305,15 +439,21 @@ async def main_async() -> None:
         and summary.get("embedded") is True,
         str(summary),
     )
+
     # Vector service unavailable: fail-open landing in the db (no reject --
     # once the conversation slides past, the content is lost forever); the
     # embedded=False flag is surfaced truthfully by the tool layer
     async def _no_vector(_text):
         return None
+
     kernel.embedding_service.embed_one = _no_vector
     summary = await kernel.write_fact(
-        statement="小周不会骑自行车", category="stable",
-        platform="napcat", session_id="s1", group_id="", user_id="u2",
+        statement="小周不会骑自行车",
+        category="stable",
+        platform="napcat",
+        session_id="s1",
+        group_id="",
+        user_id="u2",
     )
     check(
         "kernel_write_fact_embed_failopen",
@@ -322,8 +462,12 @@ async def main_async() -> None:
     )
     new_cid = summary["cluster_id"]
     summary = await kernel.write_fact(
-        statement="小周的猫是奶牛猫", category="stable",
-        platform="napcat", session_id="s1", group_id="", user_id="u1",
+        statement="小周的猫是奶牛猫",
+        category="stable",
+        platform="napcat",
+        session_id="s1",
+        group_id="",
+        user_id="u1",
         replaces_cluster_id=new_cid,
     )
     check(
@@ -336,8 +480,12 @@ async def main_async() -> None:
     # Idempotency: a repeated same-statement same-day write ->
     # optimistic-lock skipped
     summary = await kernel.write_fact(
-        statement="小周的猫是奶牛猫", category="stable",
-        platform="napcat", session_id="s1", group_id="", user_id="u1",
+        statement="小周的猫是奶牛猫",
+        category="stable",
+        platform="napcat",
+        session_id="s1",
+        group_id="",
+        user_id="u1",
     )
     check(
         "kernel_write_fact_idempotent",
@@ -361,8 +509,12 @@ async def main_async() -> None:
     future_ts = datetime.now() + timedelta(days=10)
     kernel.embedding_service.embed_one = _fake_vec
     summary = await kernel.write_fact(
-        statement="小周在学冲浪", category="stable",
-        platform="napcat", session_id="s1", group_id="", user_id="u3",
+        statement="小周在学冲浪",
+        category="stable",
+        platform="napcat",
+        session_id="s1",
+        group_id="",
+        user_id="u3",
         occurred_at=future_ts,
     )
     stored = await _cluster_occurred(summary["cluster_id"])
@@ -375,9 +527,7 @@ async def main_async() -> None:
         else stored
     )
     # sqlite may hand back an aware datetime: compare against an aware now
-    now_cmp = (
-        datetime.now(stored_dt.tzinfo) if stored_dt.tzinfo else datetime.now()
-    )
+    now_cmp = datetime.now(stored_dt.tzinfo) if stored_dt.tzinfo else datetime.now()
     check(
         "kernel_write_fact_future_ts_clamped",
         summary.get("action") == "create"
@@ -385,8 +535,12 @@ async def main_async() -> None:
         f"stored={stored} summary={summary}",
     )
     summary = await kernel.write_fact(
-        statement="小周在学冲浪", category="stable",
-        platform="napcat", session_id="s1", group_id="", user_id="u3",
+        statement="小周在学冲浪",
+        category="stable",
+        platform="napcat",
+        session_id="s1",
+        group_id="",
+        user_id="u3",
         occurred_at=future_ts,
     )
     check(
@@ -396,18 +550,25 @@ async def main_async() -> None:
     )
 
     # ---- summary lifecycle ----
-    async def _insert_summary(doc_id: str, written_days_ago: float, recalled_days_ago: float | None):
+    async def _insert_summary(
+        doc_id: str, written_days_ago: float, recalled_days_ago: float | None
+    ):
         await db.insert_chat_summary(
-            document_id=doc_id, kind="chat_summary", platform="napcat",
-            session_id="s1", group_id="s1", user_id="u1",
-            participants=["napcat:u1"], content=f"内容-{doc_id}",
+            document_id=doc_id,
+            kind="chat_summary",
+            platform="napcat",
+            session_id="s1",
+            group_id="s1",
+            user_id="u1",
+            participants=["napcat:u1"],
+            content=f"内容-{doc_id}",
             occurred_at=now - timedelta(days=written_days_ago),
-            embedding=_vec(0.9, 0.1, 0.0, 0.0), summarized=True,
+            embedding=_vec(0.9, 0.1, 0.0, 0.0),
+            summarized=True,
         )
         async with db.pool.acquire() as conn:
             await conn.execute(
-                "UPDATE memory_chat_summary SET written_at = $2"
-                " WHERE document_id = $1",
+                "UPDATE memory_chat_summary SET written_at = $2 WHERE document_id = $1",
                 doc_id,
                 db_pkg.sqlite_format_ts(now - timedelta(days=written_days_ago)),
             )
@@ -427,15 +588,20 @@ async def main_async() -> None:
     await _insert_summary("fresh", 10, None)
 
     archived = await db.archive_stale_summaries(
-        archive_after_days=300, reinforce_window_days=90, batch_size=2,
+        archive_after_days=300,
+        reinforce_window_days=90,
+        batch_size=2,
     )
     check("archive_pass_stale_only", archived == 1, str(archived))
 
     # Archived rows structurally drop out of recall; the include_archived
     # maintenance channel brings them back with the flag column
     rows = await db.search_chat_summaries(
-        query_vec=_vec(0.9, 0.1, 0.0, 0.0), limit=10,
-        scope="session", session_id="s1", platform="napcat",
+        query_vec=_vec(0.9, 0.1, 0.0, 0.0),
+        limit=10,
+        scope="session",
+        session_id="s1",
+        platform="napcat",
     )
     docs = {r["document_id"] for r in rows}
     check(
@@ -444,8 +610,11 @@ async def main_async() -> None:
         str(docs),
     )
     rows_mnt = await db.search_chat_summaries(
-        query_vec=_vec(0.9, 0.1, 0.0, 0.0), limit=10,
-        scope="session", session_id="s1", platform="napcat",
+        query_vec=_vec(0.9, 0.1, 0.0, 0.0),
+        limit=10,
+        scope="session",
+        session_id="s1",
+        platform="napcat",
         include_archived=True,
     )
     by_doc = {r["document_id"]: r for r in rows_mnt}
@@ -457,8 +626,11 @@ async def main_async() -> None:
     # only_archived: SQL side keeps only archived rows (memory_lookup
     # deep-search pushdown)
     rows_only = await db.search_chat_summaries(
-        query_vec=_vec(0.9, 0.1, 0.0, 0.0), limit=10,
-        scope="session", session_id="s1", platform="napcat",
+        query_vec=_vec(0.9, 0.1, 0.0, 0.0),
+        limit=10,
+        scope="session",
+        session_id="s1",
+        platform="napcat",
         only_archived=True,
     )
     check(
@@ -484,8 +656,11 @@ async def main_async() -> None:
     check("restore_hit", await db.restore_summary(stale_id, "s1") is True)
     check("restore_already_active", await db.restore_summary(stale_id, "s1") is False)
     rows = await db.search_chat_summaries(
-        query_vec=_vec(0.9, 0.1, 0.0, 0.0), limit=10,
-        scope="session", session_id="s1", platform="napcat",
+        query_vec=_vec(0.9, 0.1, 0.0, 0.0),
+        limit=10,
+        scope="session",
+        session_id="s1",
+        platform="napcat",
     )
     check(
         "restored_reenters_recall",
@@ -504,7 +679,9 @@ async def main_async() -> None:
         )
     check("reinforce_counts", int(row["recall_count"]) == 1, str(dict(row)))
     archived = await db.archive_stale_summaries(
-        archive_after_days=300, reinforce_window_days=90, batch_size=2,
+        archive_after_days=300,
+        reinforce_window_days=90,
+        batch_size=2,
     )
     check("reinforce_exempts_archive", archived == 0, str(archived))
 
@@ -513,7 +690,9 @@ async def main_async() -> None:
     for i in range(3):
         await _insert_summary(f"bulk-{i}", 400, None)
     archived = await db.archive_stale_summaries(
-        archive_after_days=300, reinforce_window_days=90, batch_size=1,
+        archive_after_days=300,
+        reinforce_window_days=90,
+        batch_size=1,
     )
     check("archive_keyset_batches", archived == 3, str(archived))
 
@@ -524,12 +703,13 @@ async def main_async() -> None:
     # rewrites between the candidate snapshot and the landing
     await _insert_summary("young-guard", 10, None)
     archived = await db.archive_stale_summaries(
-        archive_after_days=300, reinforce_window_days=90, batch_size=100,
+        archive_after_days=300,
+        reinforce_window_days=90,
+        batch_size=100,
     )
     async with db.pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT archived FROM memory_chat_summary"
-            " WHERE document_id = 'young-guard'"
+            "SELECT archived FROM memory_chat_summary WHERE document_id = 'young-guard'"
         )
     check(
         "archive_update_rechecks_written_at",
@@ -571,16 +751,26 @@ async def test_search_fact_clusters_blank_user_ids_fail_closed() -> None:
             # form the cluster)
             for uid, text in (("u1", "小明喜欢爬山"), ("u2", "小红喜欢游泳")):
                 fid = await db.upsert_persona_fact_raw_for_apply(
-                    document_id=f"doc-{uid}", platform="napcat",
-                    user_id=uid, related_user_ids=[], display_name="",
-                    category="stable", statement=text, confidence="high",
-                    session_id="s1", group_id="",
+                    document_id=f"doc-{uid}",
+                    platform="napcat",
+                    user_id=uid,
+                    related_user_ids=[],
+                    display_name="",
+                    category="stable",
+                    statement=text,
+                    confidence="high",
+                    session_id="s1",
+                    group_id="",
                     evidence_key=f"s1|{now.strftime('%Y-%m-%d')}",
-                    occurred_at=now, embedding=_vec(1.0, 0.0, 0.0, 0.0),
+                    occurred_at=now,
+                    embedding=_vec(1.0, 0.0, 0.0, 0.0),
                 )
                 out = await db.apply_fact_merge(
-                    action="create", fact_id=fid, start_score=3.0,
-                    score_cap=10.0, promote_threshold=10.0,
+                    action="create",
+                    fact_id=fid,
+                    start_score=3.0,
+                    score_cap=10.0,
+                    promote_threshold=10.0,
                     recent_promote_threshold=4.0,
                 )
                 assert out.get("action") == "create", f"建簇失败: {out}"
@@ -590,7 +780,9 @@ async def test_search_fact_clusters_blank_user_ids_fail_closed() -> None:
             # condition -> empty; never returns all rows (skipping the
             # filter would leak both u1+u2 rows)
             rows = await db.search_fact_clusters(
-                query_vec=qvec, limit=10, platform="napcat",
+                query_vec=qvec,
+                limit=10,
+                platform="napcat",
                 user_ids=["", ""],
             )
             assert rows == [], (
@@ -601,7 +793,9 @@ async def test_search_fact_clusters_blank_user_ids_fail_closed() -> None:
             # rows (the normal path is intact, proving the empty result is
             # not an environment issue)
             rows_u1 = await db.search_fact_clusters(
-                query_vec=qvec, limit=10, platform="napcat",
+                query_vec=qvec,
+                limit=10,
+                platform="napcat",
                 user_ids=["u1"],
             )
             assert {r["user_id"] for r in rows_u1} == {"u1"} and len(rows_u1) == 1, (
@@ -652,11 +846,11 @@ async def test_fetch_missing_embeddings_excludes_all_whitespace_rows() -> None:
                         "INSERT INTO memory_chat_summary "
                         "(document_id, content, occurred_at) "
                         "VALUES ($1, $2, $3)",
-                        doc_id, content, occurred,
+                        doc_id,
+                        content,
+                        occurred,
                     )
-            rows = await db.fetch_missing_embeddings(
-                "memory_chat_summary", limit=10
-            )
+            rows = await db.fetch_missing_embeddings("memory_chat_summary", limit=10)
             contents = [text for _, text in rows]
             assert contents == ["正常摘要内容"], (
                 f"全形态空白行必须排除出补算窗口，只返回正常行，实际 {contents}"
@@ -701,10 +895,9 @@ async def test_cluster_status_op_drop_clears_profile_row() -> None:
                     "'profiled', $1)",
                     occurred,
                 )
-                cid = (await conn.fetchval(
-                    "SELECT id FROM memory_fact_cluster "
-                    "WHERE user_id = 'u1'"
-                ))
+                cid = await conn.fetchval(
+                    "SELECT id FROM memory_fact_cluster WHERE user_id = 'u1'"
+                )
                 await conn.execute(
                     "INSERT INTO memory_user_profile "
                     "(platform, user_id, category, cluster_id, statement, "
@@ -713,17 +906,16 @@ async def test_cluster_status_op_drop_clears_profile_row() -> None:
                     cid,
                 )
             result = await db.cluster_status_op(cid, "drop")
-            assert result == {
-                "changed": True, "status": "dead", "replaced_by": None
-            }, f"drop 须回传 changed/dead，实际 {result}"
+            assert result == {"changed": True, "status": "dead", "replaced_by": None}, (
+                f"drop 须回传 changed/dead，实际 {result}"
+            )
             async with db.pool.acquire() as conn:
                 status = await conn.fetchval(
                     "SELECT status FROM memory_fact_cluster WHERE id = $1",
                     cid,
                 )
                 profile_cnt = await conn.fetchval(
-                    "SELECT COUNT(*) FROM memory_user_profile "
-                    "WHERE cluster_id = $1",
+                    "SELECT COUNT(*) FROM memory_user_profile WHERE cluster_id = $1",
                     cid,
                 )
             assert status == "dead", f"簇须置 dead，实际 {status}"

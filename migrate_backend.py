@@ -51,6 +51,7 @@ import asyncio
 import importlib.util
 import json
 import logging
+import sqlite3
 import struct
 import sys
 import types
@@ -102,46 +103,63 @@ def _load(mod_name: str):
 #  table specs (terminal schema; explicit columns keep embedding::text clean)
 # ---------------------------------------------------------------------------
 
-_TS_KEYS = frozenset({
-    "occurred_at", "written_at", "updated_at", "created_at",
-    "last_evidence_at", "demoted_at", "contradicted_at", "superseded_at",
-    "first_seen", "last_seen",
-})
-_JSON_KEYS = frozenset({
-    "participants", "related_user_ids", "evidence_keys", "source_fact_ids",
-})
-_INT_KEYS = frozenset({"summarized", "extracted_flag"})
+_TS_KEYS = frozenset(
+    {
+        "occurred_at",
+        "written_at",
+        "updated_at",
+        "created_at",
+        "last_evidence_at",
+        "demoted_at",
+        "contradicted_at",
+        "superseded_at",
+        "first_seen",
+        "last_seen",
+        "archived_at",
+        "last_recall_at",
+    }
+)
+_JSON_KEYS = frozenset(
+    {
+        "participants",
+        "related_user_ids",
+        "evidence_keys",
+        "source_fact_ids",
+    }
+)
+_INT_KEYS = frozenset({"summarized", "archived"})
 
 _TABLES: list[dict] = [
     {
         "name": "memory_chat_summary",
         "cols": "id, document_id, kind, platform, session_id, group_id, "
-                "user_id, participants, content, occurred_at, written_at, "
-                "embedding::text AS embedding, summarized, search_text",
+        "user_id, participants, content, occurred_at, written_at, "
+        "embedding::text AS embedding, summarized, search_text, "
+        "archived, archived_at, last_recall_at, recall_count",
         "fts": True,
         "unique_key": ("document_id",),
     },
     {
         "name": "memory_persona_fact_raw",
         "cols": "id, document_id, platform, user_id, related_user_ids, "
-                "display_name, category, statement, confidence, session_id, "
-                "group_id, evidence_key, occurred_at, written_at, "
-                "extracted_flag, embedding::text AS embedding",
+        "display_name, category, statement, confidence, session_id, "
+        "group_id, evidence_key, occurred_at, written_at, "
+        "extracted_flag, embedding::text AS embedding",
         "unique_key": ("document_id",),
     },
     {
         "name": "memory_fact_cluster",
         "cols": "id, platform, user_id, category, canonical_statement, score, "
-                "status, evidence_count, evidence_keys, source_fact_ids, "
-                "last_evidence_at, occurred_at, replaced_by, written_at, "
-                "updated_at, embedding::text AS embedding, demoted_at, "
-                "contradicted_at, related_user_ids",
+        "status, evidence_count, evidence_keys, source_fact_ids, "
+        "last_evidence_at, occurred_at, replaced_by, written_at, "
+        "updated_at, embedding::text AS embedding, demoted_at, "
+        "contradicted_at, related_user_ids",
         "remap": "cluster",
     },
     {
         "name": "memory_user_profile",
         "cols": "id, platform, user_id, category, cluster_id, statement, "
-                "score, created_at, updated_at, related_user_ids",
+        "score, created_at, updated_at, related_user_ids",
         "remap": "profile",
     },
     {
@@ -152,21 +170,20 @@ _TABLES: list[dict] = [
     {
         "name": "memory_entity_edge",
         "cols": "id, platform, subject_uid, object_uid, subject_name, "
-                "object_name, relation_label, statement, status, confidence, "
-                "evidence_count, evidence_keys, first_seen, last_seen, "
-                "occurred_at, written_at, supersede_reason, superseded_at, "
-                "updated_at",
+        "object_name, relation_label, statement, status, confidence, "
+        "evidence_count, evidence_keys, first_seen, last_seen, "
+        "occurred_at, written_at, supersede_reason, superseded_at, "
+        "updated_at",
         "remap": "edge",
-        "unique_key": ("platform", "subject_uid", "object_uid",
-                       "relation_label"),
+        "unique_key": ("platform", "subject_uid", "object_uid", "relation_label"),
     },
 ]
 
 # kv keys whose values carry ids that must follow the remap
 _KV_ID_KEYS = {
-    "relation_backfill_watermark": "cluster",   # int cluster id
-    "relation_audit_edge_id": "edge",           # int edge id
-    "relation_backfill_pending_ids": "cluster", # JSON list of cluster ids
+    "relation_backfill_watermark": "cluster",  # int cluster id
+    "relation_audit_edge_id": "edge",  # int edge id
+    "relation_backfill_pending_ids": "cluster",  # JSON list of cluster ids
 }
 
 _MARKER_KEY = "_backend_migration_done"
@@ -180,9 +197,7 @@ def _fmt_ts(value) -> str | None:
         return value
     if value.tzinfo is None:
         value = value.astimezone()
-    return value.astimezone(timezone.utc).strftime(
-        "%Y-%m-%dT%H:%M:%S.%f"
-    ) + "Z"
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
 
 
 def _fmt_pending_ts(value) -> str | None:
@@ -306,8 +321,7 @@ async def _copy_table(
         converted.append(row)
     if skipped:
         warnings.append(
-            f"{name}: 跳过唯一键冲突行 {skipped} 条"
-            f"（如 {', '.join(skipped_samples)}）"
+            f"{name}: 跳过唯一键冲突行 {skipped} 条（如 {', '.join(skipped_samples)}）"
         )
 
     cols = list(converted[0].keys()) if converted else None
@@ -315,15 +329,13 @@ async def _copy_table(
     col_sql = ", ".join(cols or [])
     for start in range(0, len(converted), batch_size):
         batch = converted[start : start + batch_size]
-        async with sdb.pool.acquire() as conn:
-            async with conn.transaction():
-                for row in batch:
-                    values = [row[c] for c in cols]
-                    await conn.execute(
-                        f"INSERT INTO {name} ({col_sql}) "
-                        f"VALUES ({placeholders})",
-                        *values,
-                    )
+        async with sdb.pool.acquire() as conn, conn.transaction():
+            for row in batch:
+                values = [row[c] for c in cols]
+                await conn.execute(
+                    f"INSERT INTO {name} ({col_sql}) VALUES ({placeholders})",
+                    *values,
+                )
     return len(converted), skipped, id_map
 
 
@@ -391,8 +403,10 @@ async def _run_migration(
     try:
         marker = await sdb.get_kv(_MARKER_KEY)
         if marker and not force:
-            print(f"ERROR: 目标库已迁移过（kv {_MARKER_KEY} 存在）；"
-                  "如确认要重复执行请加 --force")
+            print(
+                f"ERROR: 目标库已迁移过（kv {_MARKER_KEY} 存在）；"
+                "如确认要重复执行请加 --force"
+            )
             return 2
 
         # ---- Pre-check: source counts + target state (offset basis) ----
@@ -406,9 +420,7 @@ async def _run_migration(
                 t_n = await conn.fetchval(f"SELECT count(*) FROM {name}")
                 target_max[name] = int(t_max or 0)
                 stats[name] = {"pg": int(pg_n or 0), "target": int(t_n or 0)}
-        kv_rows = await pg.fetch(
-            "SELECT key, value, updated_at FROM _memory_local_kv"
-        )
+        kv_rows = await pg.fetch("SELECT key, value, updated_at FROM _memory_local_kv")
         # Older PG sources predate migration 013. A missing pending table is
         # valid; an existing table is part of the data-loss-free copy contract.
         pending_rows = []
@@ -419,7 +431,8 @@ async def _run_migration(
             )
         async with sdb.pool.acquire() as conn:
             target_pending = {
-                r["session_key"]: r for r in await conn.fetch(
+                r["session_key"]: r
+                for r in await conn.fetch(
                     "SELECT session_key,payload,updated_at FROM memory_retain_pending"
                 )
             }
@@ -431,39 +444,52 @@ async def _run_migration(
                 raise ValueError(f"invalid pending snapshot: {row['session_key']}")
             existing = target_pending.get(row["session_key"])
             if existing and json.loads(existing["payload"]) != parsed:
-                print(f"ERROR: pending 会话快照冲突: {row['session_key']}；"
-                      "请先在源/目标库冲刷该会话，禁止用 --force 覆盖未编码数据")
+                print(
+                    f"ERROR: pending 会话快照冲突: {row['session_key']}；"
+                    "请先在源/目标库冲刷该会话，禁止用 --force 覆盖未编码数据"
+                )
                 return 2
-            pending_copy.append((
-                row["session_key"], json.dumps(parsed, ensure_ascii=False),
-                _fmt_pending_ts(row["updated_at"]),
-            ))
+            pending_copy.append(
+                (
+                    row["session_key"],
+                    json.dumps(parsed, ensure_ascii=False),
+                    _fmt_pending_ts(row["updated_at"]),
+                )
+            )
         print("== 迁移预检 ==")
         for spec in _TABLES:
             n = stats[spec["name"]]
             print(f"  {spec['name']}: pg={n['pg']} target={n['target']}")
         print(f"  _memory_local_kv: pg={len(kv_rows)}")
-        print(f"  memory_retain_pending: pg={len(pending_rows)} target={len(target_pending)}")
+        print(
+            f"  memory_retain_pending: pg={len(pending_rows)} target={len(target_pending)}"
+        )
 
         if dry_run:
             print("dry-run：未写入。")
             return 0
 
-        if (any(s["target"] > 0 for s in stats.values()) or target_pending) and not force:
-            print("ERROR: 目标库已有数据（可能服务已在 sqlite 上运行过）。"
-                  "--force 语义：id 整体偏移并重映射引用，唯一键冲突的行"
-                  "跳过（保留目标现状）；确认请加 --force 重跑")
+        if (
+            any(s["target"] > 0 for s in stats.values()) or target_pending
+        ) and not force:
+            print(
+                "ERROR: 目标库已有数据（可能服务已在 sqlite 上运行过）。"
+                "--force 语义：id 整体偏移并重映射引用，唯一键冲突的行"
+                "跳过（保留目标现状）；确认请加 --force 重跑"
+            )
             return 2
 
         # ---- Copy (one bulk transaction per table; empty target keeps offset=0
-# for a byte-faithful copy) ----
+        # for a byte-faithful copy) ----
         maps = {"cluster": {}, "raw": {}, "edge": {}}
         warnings: list[str] = []
         copied: dict[str, int] = {}
         skipped: dict[str, int] = {}
         for spec in _TABLES:
             name = spec["name"]
-            offset = target_max[name]  # Empty table = 0 (original ids); non-empty = a uniform offset
+            offset = target_max[
+                name
+            ]  # Empty table = 0 (original ids); non-empty = a uniform offset
             n, skipped_n, id_map = await _copy_table(
                 pg, sdb, spec, offset, batch_size, warnings
             )
@@ -474,12 +500,12 @@ async def _run_migration(
                 maps["cluster"] = id_map
             elif kind == "profile":
                 # Profile rows are referenced in the other direction (by cluster/source)
-# rows; nothing references them
+                # rows; nothing references them
                 pass
             elif kind == "edge":
                 maps["edge"] = id_map
             # The raw-table id_map is reserved for cluster.source_fact_ids (ready
-# before the next loop round)
+            # before the next loop round)
             if name == "memory_persona_fact_raw":
                 maps["raw"] = id_map
             skip_note = f", skipped {skipped_n}" if skipped_n else ""
@@ -502,17 +528,14 @@ async def _run_migration(
                     elif name == "memory_user_profile":
                         cid = row.get("cluster_id")
                         if cid is not None:
-                            row["cluster_id"] = maps["cluster"].get(
-                                int(cid), int(cid)
-                            )
+                            row["cluster_id"] = maps["cluster"].get(int(cid), int(cid))
                     else:
                         continue
                     if row == old:
                         continue
                     sets = ", ".join(
-                        f"{k} = ${i + 2}" for i, k in enumerate(
-                            [k for k in row if k != "id"]
-                        )
+                        f"{k} = ${i + 2}"
+                        for i, k in enumerate([k for k in row if k != "id"])
                     )
                     await conn.execute(
                         f"UPDATE {name} SET {sets} WHERE id = $1",
@@ -525,24 +548,25 @@ async def _run_migration(
             for r in kv_rows:
                 value = r["value"]
                 if r["key"] in _KV_ID_KEYS:
-                    value = _remap_kv(
-                        value, r["key"], maps["cluster"], maps["edge"]
-                    )
+                    value = _remap_kv(value, r["key"], maps["cluster"], maps["edge"])
                 await conn.execute(
                     "INSERT OR REPLACE INTO _memory_local_kv "
                     "(key, value, updated_at) VALUES ($1, $2, $3)",
-                    r["key"], value, _fmt_ts(r["updated_at"]),
+                    r["key"],
+                    value,
+                    _fmt_ts(r["updated_at"]),
                 )
         print(f"  copied _memory_local_kv: {len(kv_rows)} rows")
-        async with sdb.pool.acquire() as conn:
-            async with conn.transaction():
-                for sid, payload, updated_at in pending_copy:
-                    await conn.execute(
-                        "INSERT INTO memory_retain_pending(session_key,payload,updated_at) "
-                        "VALUES ($1,$2,$3) ON CONFLICT(session_key) DO UPDATE SET "
-                        "updated_at=MAX(memory_retain_pending.updated_at,excluded.updated_at)",
-                        sid, payload, updated_at,
-                    )
+        async with sdb.pool.acquire() as conn, conn.transaction():
+            for sid, payload, updated_at in pending_copy:
+                await conn.execute(
+                    "INSERT INTO memory_retain_pending(session_key,payload,updated_at) "
+                    "VALUES ($1,$2,$3) ON CONFLICT(session_key) DO UPDATE SET "
+                    "updated_at=MAX(memory_retain_pending.updated_at,excluded.updated_at)",
+                    sid,
+                    payload,
+                    updated_at,
+                )
         copied["memory_retain_pending"] = sum(
             sid not in target_pending for sid, _, _ in pending_copy
         )
@@ -555,9 +579,7 @@ async def _run_migration(
                 "SELECT id, search_text FROM memory_chat_summary "
                 "WHERE search_text IS NOT NULL AND search_text <> ''"
             )
-            fts_n = await conn.fetchval(
-                "SELECT count(*) FROM memory_chat_summary_fts"
-            )
+            fts_n = await conn.fetchval("SELECT count(*) FROM memory_chat_summary_fts")
         print(f"  FTS shadow rebuilt: {fts_n} rows")
 
         # ---- Verification ----
@@ -566,7 +588,8 @@ async def _run_migration(
         async with sdb.pool.acquire() as conn:
             for sid, payload, _ in pending_copy:
                 stored = await conn.fetchval(
-                    "SELECT payload FROM memory_retain_pending WHERE session_key=$1", sid
+                    "SELECT payload FROM memory_retain_pending WHERE session_key=$1",
+                    sid,
                 )
                 ok &= stored is not None and json.loads(stored) == json.loads(payload)
             print(f"  pending 快照校验: {len(pending_copy)} 个会话")
@@ -579,16 +602,14 @@ async def _run_migration(
                 good = delta == expected
                 ok &= good
                 skip_note = (
-                    f", skipped {skipped.get(name, 0)}"
-                    if skipped.get(name)
-                    else ""
+                    f", skipped {skipped.get(name, 0)}" if skipped.get(name) else ""
                 )
-                print(f"  {name}: +{delta} (pg {pg_n}{skip_note}) "
-                      f"{'OK' if good else 'MISMATCH'}")
+                print(
+                    f"  {name}: +{delta} (pg {pg_n}{skip_note}) "
+                    f"{'OK' if good else 'MISMATCH'}"
+                )
             # Full document_id cross-check against PG (no missed rows)
-            pg_ids = await pg.fetch(
-                "SELECT document_id FROM memory_chat_summary"
-            )
+            pg_ids = await pg.fetch("SELECT document_id FROM memory_chat_summary")
             missing = 0
             for r in pg_ids:
                 hit = await conn.fetchval(
@@ -624,12 +645,10 @@ async def _run_migration(
             src_dims = len(json.loads(pg_emb)) if pg_emb else 0
             tgt_dims = len(tgt_emb) // 4 if tgt_emb else 0
             pg_emb_n = await pg.fetchval(
-                "SELECT count(*) FROM memory_chat_summary "
-                "WHERE embedding IS NOT NULL"
+                "SELECT count(*) FROM memory_chat_summary WHERE embedding IS NOT NULL"
             )
             tgt_emb_n = await conn.fetchval(
-                "SELECT count(*) FROM memory_chat_summary "
-                "WHERE embedding IS NOT NULL"
+                "SELECT count(*) FROM memory_chat_summary WHERE embedding IS NOT NULL"
             )
             dims_ok = (src_dims == 0 and tgt_dims == 0) or (
                 src_dims > 0 and src_dims == tgt_dims
@@ -659,6 +678,58 @@ async def _run_migration(
         await sdb.close()
 
 
+async def _preview_only(pg, target, path: Path, force: bool) -> int:
+    """Read the target without opening the writable backend or running DDL."""
+    pending = {}
+    marker = None
+
+    def inspect_rows(conn, tables):
+        nonlocal marker
+        if "_memory_local_kv" in tables:
+            marker = conn.execute(
+                "SELECT value FROM _memory_local_kv WHERE key=?", (_MARKER_KEY,)
+            ).fetchone()
+        if "memory_retain_pending" in tables:
+            pending.update(
+                conn.execute("SELECT session_key, payload FROM memory_retain_pending")
+            )
+
+    meta, _ = await asyncio.to_thread(
+        target.sqlite_check, path.absolute(), inspect_rows=inspect_rows
+    )
+    if marker and marker[0] and not force:
+        print("ERROR: 目标库已有迁移标记，禁止重复迁移。")
+        return 2
+    print("== 迁移预检 ==")
+    async with pg.transaction(isolation="repeatable_read", readonly=True):
+        for name, count in meta["counts"].items():
+            if name == "memory_retain_pending":
+                rows = []
+                if await pg.fetchval("SELECT to_regclass('memory_retain_pending')"):
+                    rows = await pg.fetch(
+                        "SELECT session_key,payload FROM memory_retain_pending"
+                    )
+                for row in rows:
+                    payload = json.loads(row["payload"])
+                    old = pending.get(row["session_key"])
+                    if not isinstance(payload, dict) or (
+                        old is not None and json.loads(old) != payload
+                    ):
+                        print("ERROR: 待整理快照无效或冲突，禁止覆盖。")
+                        return 2
+                source_count = len(rows)
+            else:
+                source_count = await pg.fetchval(f"SELECT count(*) FROM {name}")
+            print(f"  {name}: pg={source_count} target={count}")
+    print("dry-run：未写入。")
+    if not force and any(
+        n for k, n in meta["counts"].items() if k != "_memory_local_kv"
+    ):
+        print("ERROR: 目标库已有数据，默认禁止合并。")
+        return 2
+    return 0
+
+
 async def main_async(args: argparse.Namespace) -> int:
     import asyncpg
 
@@ -677,35 +748,56 @@ async def main_async(args: argparse.Namespace) -> int:
         print("ERROR: 未指定 --sqlite-path 且配置中 sqlite_path 为空")
         return 2
 
+    target = _load("storage_targets")
+    copier = importlib.import_module("noriflow_memory_pkg.storage_copy")
     pg = await asyncpg.connect(dsn)
-    sdb = db_pkg.create_backend(
-        config_mod.LocalMemoryConfig(
-            storage_backend="sqlite", sqlite_path=sqlite_path
+    sdb = None
+    try:
+        try:
+            await copier.check_schema(pg, True, legacy_cli=True)
+            if args.dry_run:
+                return await _preview_only(pg, target, Path(sqlite_path), args.force)
+        except target.TransferError as exc:
+            print("ERROR: 预检未通过，未写入目标库。", exc)
+            return 2
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            print("ERROR: 预检未通过，未写入目标库。", type(exc).__name__)
+            return 2
+        sdb = db_pkg.create_backend(
+            config_mod.LocalMemoryConfig(
+                storage_backend="sqlite", sqlite_path=sqlite_path
+            )
         )
-    )
-    await sdb.connect()
-    await sdb.apply_migrations(PLUGIN_DIR / "migrations_sqlite")
-    return await _run_migration(
-        pg, sdb, force=args.force, dry_run=args.dry_run,
-        batch_size=args.batch_size,
-    )
+        await sdb.connect()
+        await sdb.apply_migrations(PLUGIN_DIR / "migrations_sqlite")
+        return await _run_migration(
+            pg, sdb, force=args.force, batch_size=args.batch_size
+        )
+    finally:
+        if not pg.is_closed():
+            await pg.close()
+        if sdb is not None:
+            await sdb.close()
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="noriflow-memory 存储后端迁移：PostgreSQL → SQLite"
     )
-    parser.add_argument("--config", required=True,
-                        help="插件配置 JSON 路径（读 dsn）")
-    parser.add_argument("--sqlite-path", default="",
-                        help="目标 SQLite 库文件（空 = 读配置 sqlite_path，"
-                             "仍为空则报错）")
+    parser.add_argument("--config", required=True, help="插件配置 JSON 路径（读 dsn）")
+    parser.add_argument(
+        "--sqlite-path",
+        default="",
+        help="目标 SQLite 库文件（空 = 读配置 sqlite_path，仍为空则报错）",
+    )
     parser.add_argument("--batch-size", type=int, default=500)
-    parser.add_argument("--dry-run", action="store_true",
-                        help="只做预检计数，不写入")
-    parser.add_argument("--force", action="store_true",
-                        help="目标非空时合并写入（id 整体偏移、引用重映射，"
-                             "唯一键冲突的行跳过）；同时清除重复执行守卫")
+    parser.add_argument("--dry-run", action="store_true", help="只做预检计数，不写入")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="目标非空时合并写入（id 整体偏移、引用重映射，"
+        "唯一键冲突的行跳过）；同时清除重复执行守卫",
+    )
     args = parser.parse_args()
     return asyncio.run(main_async(args))
 

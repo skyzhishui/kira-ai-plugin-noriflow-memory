@@ -53,9 +53,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _harness import load_module  # noqa: E402
-
 import asyncpg  # noqa: E402 -- used to emulate the pre-migration column error
+from _harness import load_module  # noqa: E402
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 
@@ -203,7 +202,9 @@ def _hint_row(row_id: int, content: str, *, relevance: float = 0.9, **extra) -> 
     return row
 
 
-def _make_kernel(db, *, window_batches=None, rerank=None, **cfg_over) -> LocalMemoryKernel:
+def _make_kernel(
+    db, *, window_batches=None, rerank=None, **cfg_over
+) -> LocalMemoryKernel:
     # Existing assertions pin the time label to the old purely-relative
     # form; mode-specific coverage lives in test_time_label.py
     cfg_over.setdefault("recall_time_label_mode", "relative")
@@ -218,7 +219,9 @@ def _make_kernel(db, *, window_batches=None, rerank=None, **cfg_over) -> LocalMe
         rerank_client=rerank,
         history_window_provider=provider,
     )
-    kernel._now = staticmethod(lambda: _NOW)  # frozen clock so labels/decay are exactly assertable
+    kernel._now = staticmethod(
+        lambda: _NOW
+    )  # frozen clock so labels/decay are exactly assertable
     return kernel
 
 
@@ -229,6 +232,7 @@ def _vec_str(vec: list[float]) -> str:
 # ----------------------------------------------------------------------
 # Near-duplicate dedup
 # ----------------------------------------------------------------------
+
 
 async def test_dedup_drops_near_duplicate() -> None:
     # two rows with cosine=1.0 embeddings (same direction): the second must be dropped
@@ -286,13 +290,17 @@ async def test_dedup_disabled_and_missing_vector() -> None:
 async def test_dedup_early_stop_at_top_k() -> None:
     # 5 mutually dissimilar rows with top_k=2: early stop means rows 3+ are not scanned (result still the first 2)
     rows = [
-        _row(f"r{i}", 0.9 - i * 0.01, _NOW - timedelta(days=i + 3))
-        for i in range(5)
+        _row(f"r{i}", 0.9 - i * 0.01, _NOW - timedelta(days=i + 3)) for i in range(5)
     ]
     # without embeddings the order falls back to relevance; add distinct vectors to exercise the early-stop path
-    axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
-            [1.0, 1.0, 0.0], [0.0, 1.0, 1.0]]
-    for r, v in zip(rows, axes):
+    axes = [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 1.0],
+    ]
+    for r, v in zip(rows, axes, strict=True):
         r["embedding"] = _vec_str(v)
     db = _CaptureDB(rows=rows)
     items = await _make_kernel(db).search(query="猫", session_id="s1", top_k=2)
@@ -328,10 +336,11 @@ async def test_write_dedup_skips_mismatched_vector_dims() -> None:
     def _kernel_with_window(window_vec: list[float]) -> LocalMemoryKernel:
         leg = _db.SQLiteMemoryDatabase.__new__(_db.SQLiteMemoryDatabase)
         leg._pool = _ExecPool()
-        leg._pool.conn = _FetchSeqConn([
-            [{"id": 1, "content": "旧模型窗口摘要",
-              "embedding": list(window_vec)}],
-        ])
+        leg._pool.conn = _FetchSeqConn(
+            [
+                [{"id": 1, "content": "旧模型窗口摘要", "embedding": list(window_vec)}],
+            ]
+        )
 
         class _WindowDB:
             async def fetch_recent_summary_scores(self, **kwargs):
@@ -347,7 +356,10 @@ async def test_write_dedup_skips_mismatched_vector_dims() -> None:
     # _StubEmbedding producing 1-dim vectors -- dimension-mismatched window
     # rows yield no score (best=0), so the summary must land normally
     doc_id = await _kernel_with_window([1.0, 0.0, 0.0, 0.0]).ingest(
-        "新模型批次摘要", "s1", "u1", platform="napcat",
+        "新模型批次摘要",
+        "s1",
+        "u1",
+        platform="napcat",
         apply_write_dedup=True,
     )
     assert doc_id and inserted == [doc_id], (
@@ -360,7 +372,10 @@ async def test_write_dedup_skips_mismatched_vector_dims() -> None:
     # stored)
     inserted.clear()
     doc_id2 = await _kernel_with_window([0.5]).ingest(
-        "对照组摘要", "s1", "u1", platform="napcat",
+        "对照组摘要",
+        "s1",
+        "u1",
+        platform="napcat",
         apply_write_dedup=True,
     )
     assert doc_id2 and inserted == [], "同维度高相似对照须照常跳过写入"
@@ -371,14 +386,13 @@ async def test_write_dedup_skips_mismatched_vector_dims() -> None:
 # Recency exclusion (batch-count anchored)
 # ----------------------------------------------------------------------
 
+
 async def test_window_batches_passed_to_search() -> None:
     """The window batch count is read live via the provider and pushed down to SQL (batch-count anchoring = host max_memory_length)."""
     db = _CaptureDB(rows=[_row("a", 0.9, _NOW - timedelta(days=5))])
     kernel = _make_kernel(db, window_batches=30)
     await kernel.search(query="猫", session_id="s1")
-    assert db.search_kwargs.get("exclude_recent_batches") == 30, (
-        "近时排除下推窗口块数"
-    )
+    assert db.search_kwargs.get("exclude_recent_batches") == 30, "近时排除下推窗口块数"
 
     # the provider is read on every search (a live host-side change takes effect immediately)
     db2 = _CaptureDB(rows=[_row("a", 0.9, _NOW - timedelta(days=5))])
@@ -408,8 +422,10 @@ async def test_window_disabled_or_no_provider() -> None:
 
     db3 = _CaptureDB(rows=[_row("a", 0.9, _NOW - timedelta(days=5))])
     kernel3 = _make_kernel(db3)
+
     def _boom():
         raise RuntimeError("宿主配置读取失败（测试注入）")
+
     kernel3._history_window_provider = _boom
     await kernel3.search(query="猫", session_id="s1")
     assert db3.search_kwargs.get("exclude_recent_batches") == 0, "读取失败回退关闭"
@@ -447,9 +463,7 @@ async def test_platform_passed_through_search() -> None:
         participants_rows=[{"participants": ["napcat:111"], "user_id": "111"}],
     )
     kernel = _make_kernel(db, window_batches=10)
-    await kernel.search(
-        query="猫", session_id="s1", user_id="123", platform="napcat"
-    )
+    await kernel.search(query="猫", session_id="s1", user_id="123", platform="napcat")
     assert db.search_kwargs.get("platform") == "napcat"
     assert db.participants_calls[0]["platform"] == "napcat", "扩选查询须限定平台"
     print("PASS test_platform_passed_through_search")
@@ -459,13 +473,17 @@ async def test_platform_passed_through_search() -> None:
 # Recall expansion
 # ----------------------------------------------------------------------
 
+
 async def test_expansion_derives_recent_participants() -> None:
     db = _CaptureDB(
         rows=[_row("a", 0.9, _NOW - timedelta(days=5))],
         participants_rows=[
             {"participants": ["qq:111", "qq:bot001"], "user_id": "111"},
             {"participants": ["qq:222"], "user_id": "222"},
-            {"participants": ["qq:111"], "user_id": "111"},  # duplicate, must be deduped
+            {
+                "participants": ["qq:111"],
+                "user_id": "111",
+            },  # duplicate, must be deduped
         ],
     )
     kernel = _make_kernel(db)
@@ -498,6 +516,7 @@ async def test_expansion_disabled_or_wrong_scope() -> None:
 # Relative time labels
 # ----------------------------------------------------------------------
 
+
 async def test_time_labels_appended() -> None:
     rows = [
         _row("today", 0.9, _NOW - timedelta(hours=2)),
@@ -507,7 +526,9 @@ async def test_time_labels_appended() -> None:
         _row("m6", 0.7, _NOW - timedelta(days=184)),
     ]
     db = _CaptureDB(rows=rows)
-    kernel = _make_kernel(db, timezone="UTC")  # fixed timezone so day-granularity labels are assertable
+    kernel = _make_kernel(
+        db, timezone="UTC"
+    )  # fixed timezone so day-granularity labels are assertable
     text = await kernel.build_injection_text(query="猫", session_id="s1", top_k=6)
     assert "（今天）" in text and "（昨天）" in text, "日内/隔日标注"
     assert "（3天前）" in text and "（约2周前）" in text, "天/周粒度标注"
@@ -533,7 +554,7 @@ async def test_time_label_disabled() -> None:
     rows = [_row("a", 0.9, _NOW - timedelta(days=3))]
     kernel = _make_kernel(_CaptureDB(rows=rows), recall_time_label_enabled=False)
     text = await kernel.build_injection_text(query="猫", session_id="s1")
-    item = [l for l in text.splitlines() if l.startswith("- ")]
+    item = [line for line in text.splitlines() if line.startswith("- ")]
     assert item == ["- 内容-a"], "关闭时条目行不带时间标注"
     print("PASS test_time_label_disabled")
 
@@ -542,10 +563,12 @@ async def test_injection_format_guide_and_items() -> None:
     """Injection format: heading + attribution/tense guide (prepended) + item lines (labels disabled).
 
     The labeled path is covered above in test_time_labels_appended."""
-    db = _CaptureDB(rows=[
-        _row("a", 0.9, _NOW - timedelta(days=3)),
-        _row("b", 0.8, _NOW - timedelta(days=10)),
-    ])
+    db = _CaptureDB(
+        rows=[
+            _row("a", 0.9, _NOW - timedelta(days=3)),
+            _row("b", 0.8, _NOW - timedelta(days=10)),
+        ]
+    )
     kernel = _make_kernel(db, recall_time_label_enabled=False)
 
     text = await kernel.build_injection_text(query="猫", session_id="s1", top_k=5)
@@ -568,9 +591,11 @@ async def test_injection_guide_precedes_items() -> None:
     kernel = _make_kernel(db, recall_time_label_enabled=False)
     text = await kernel.build_injection_text(query="猫", session_id="s1")
     lines = text.split("\n")
-    item_idx = next(i for i, l in enumerate(lines) if l.startswith("- "))
+    item_idx = next(i for i, line in enumerate(lines) if line.startswith("- "))
     guide_idx = next(
-        i for i, l in enumerate(lines) if l.startswith("以下均为过去某时的群聊记录")
+        i
+        for i, line in enumerate(lines)
+        if line.startswith("以下均为过去某时的群聊记录")
     )
     assert guide_idx < item_idx, "导语须在条目行上方"
     assert lines[-1] == "- 内容-a", "末行为条目（尾注会破坏追加结构）"
@@ -597,6 +622,7 @@ async def test_injection_guide_time_phrase_follows_label_switch() -> None:
 # recall_log
 # ----------------------------------------------------------------------
 
+
 async def test_recall_log_writes_search_and_inject() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         log_path = Path(tmp) / "recall.jsonl"
@@ -604,7 +630,9 @@ async def test_recall_log_writes_search_and_inject() -> None:
         kernel = _make_kernel(db)
         kernel._recall_log = RecallLogWriter(log_path)
         await kernel.build_injection_text(query="猫", session_id="s1")
-        lines = [json.loads(x) for x in log_path.read_text(encoding="utf-8").splitlines()]
+        lines = [
+            json.loads(x) for x in log_path.read_text(encoding="utf-8").splitlines()
+        ]
         assert [e["event"] for e in lines] == ["search", "inject"], "检索+注入两事件"
         assert lines[0]["query"] == "猫" and lines[0]["candidates"] == 1
         assert lines[0]["kept"][0]["id"] == "a"
@@ -622,6 +650,7 @@ async def test_recall_log_writes_search_and_inject() -> None:
 # ----------------------------------------------------------------------
 # parse_vector / SQL assembly
 # ----------------------------------------------------------------------
+
 
 def test_parse_vector() -> None:
     assert parse_vector("[0.1,0.2]") == [0.1, 0.2]
@@ -684,12 +713,12 @@ async def test_sql_assembly_expansion_and_window() -> None:
     # the bot_self exemption outlet stays and is narrowed to within-session
     # (v1.9.x privacy stance: bot self-statements from other sessions no
     # longer enter this session's/user's recall)
-    assert re.search(
-        r"OR \(kind = 'bot_self' AND session_id = \$\d+\)\)", sql
-    ), "用户条件须保留会话内 bot_self 豁免出口"
-    assert re.search(
-        r"AND summarized AND session_id = \$\d+", sql
-    ), "扩展命中恒钉死当前会话"
+    assert re.search(r"OR \(kind = 'bot_self' AND session_id = \$\d+\)\)", sql), (
+        "用户条件须保留会话内 bot_self 豁免出口"
+    )
+    assert re.search(r"AND summarized AND session_id = \$\d+", sql), (
+        "扩展命中恒钉死当前会话"
+    )
     assert re.search(
         r"NOT \(session_id = \$\d+ AND id IN \(SELECT id FROM memory_chat_summary "
         r"WHERE session_id = \$\d+ AND summarized "
@@ -697,9 +726,10 @@ async def test_sql_assembly_expansion_and_window() -> None:
         sql,
     ), "近时排除子句（块数锚定子查询）"
     # the primary key group comes before the expanded group ($ numbering reflects construction order)
-    assert sql.index("participants && $") < re.search(
-        r"AND summarized AND session_id = \$\d+", sql
-    ).start(), "主键组先于扩展键组"
+    assert (
+        sql.index("participants && $")
+        < re.search(r"AND summarized AND session_id = \$\d+", sql).start()
+    ), "主键组先于扩展键组"
     print("PASS test_sql_assembly_expansion_and_window")
 
 
@@ -708,7 +738,10 @@ async def test_sql_assembly_platform_qualified() -> None:
     db = MemoryDatabase.__new__(MemoryDatabase)
     db._pool = _FakePool()
     await db.search_chat_summaries(
-        query_vec=[0.1], limit=10, scope="session", session_id="s1",
+        query_vec=[0.1],
+        limit=10,
+        scope="session",
+        session_id="s1",
         platform="napcat",
         exclude_recent_batches=30,
         expanded_user_keys=["napcat:111"],
@@ -719,7 +752,9 @@ async def test_sql_assembly_platform_qualified() -> None:
         f"占位符 {sorted(placeholders)} 应与 {len(params)} 个参数一一对应"
     )
     assert "napcat" in params
-    assert re.search(r"session_id = \$\d+ AND platform = \$\d+", sql), "会话条件平台限定"
+    assert re.search(r"session_id = \$\d+ AND platform = \$\d+", sql), (
+        "会话条件平台限定"
+    )
     assert sql.count("AND platform = $") == 5, (
         "会话条件 + bot_self 豁免支路 + 用户组豁免支路 + 扩展钉死块 + 近时排除子查询"
         "五处平台限定"
@@ -751,8 +786,13 @@ async def test_sql_assembly_no_user_filter_unchanged() -> None:
 # ----------------------------------------------------------------------
 
 
-def _prow(doc_id: str, user_id: str, participants: list[str],
-          relevance: float = 0.9, kind: str = "chat_summary") -> dict:
+def _prow(
+    doc_id: str,
+    user_id: str,
+    participants: list[str],
+    relevance: float = 0.9,
+    kind: str = "chat_summary",
+) -> dict:
     """per_user case row (with the participants column, the ownership source)."""
     return {
         "id": next(_ROW_SEQ),
@@ -780,8 +820,12 @@ async def test_per_user_quota_via_main_pipeline() -> None:
     db = _CaptureDB(rows=rows)
     kernel = _make_kernel(db)
     items = await kernel.search(
-        query="Q", top_k=1, scope="user", platform="napcat",
-        user_ids=["u1", "u2"], per_user=True,
+        query="Q",
+        top_k=1,
+        scope="user",
+        platform="napcat",
+        user_ids=["u1", "u2"],
+        per_user=True,
     )
     kw = db.search_kwargs
     assert kw["user_keys"] == ["napcat:u1", "napcat:u2"]
@@ -827,6 +871,7 @@ def test_per_user_quota_truncation_pure() -> None:
 # Topic blacklist (candidate-layer SQL push-down)
 # ----------------------------------------------------------------------
 
+
 async def test_search_passes_blacklist_to_db() -> None:
     """A non-empty topic_blacklist passes the exclusion params to the candidate layer; empty passes None (no condition)."""
     db = _CaptureDB(rows=[_row("a", 0.9, _NOW)])
@@ -846,7 +891,10 @@ async def test_sql_assembly_blacklist_and_participants() -> None:
     db = MemoryDatabase.__new__(MemoryDatabase)
     db._pool = _FakePool()
     await db.search_chat_summaries(
-        query_vec=[0.1], limit=10, scope="session", session_id="s1",
+        query_vec=[0.1],
+        limit=10,
+        scope="session",
+        session_id="s1",
         exclude_content_keywords=["小鱼干", "100%胜率", "a_b", ""],
     )
     sql, params = db._pool.conn.queries[0]
@@ -859,7 +907,10 @@ async def test_sql_assembly_blacklist_and_participants() -> None:
     db2 = MemoryDatabase.__new__(MemoryDatabase)
     db2._pool = _FakePool()
     await db2.search_chat_summaries(
-        query_vec=[0.1], limit=10, scope="session", session_id="s1",
+        query_vec=[0.1],
+        limit=10,
+        scope="session",
+        session_id="s1",
         with_participants=True,
     )
     sql2, _ = db2._pool.conn.queries[0]
@@ -868,7 +919,10 @@ async def test_sql_assembly_blacklist_and_participants() -> None:
     db3 = MemoryDatabase.__new__(MemoryDatabase)
     db3._pool = _FakePool()
     await db3.search_chat_summaries(
-        query_vec=[0.1], limit=10, scope="session", session_id="s1",
+        query_vec=[0.1],
+        limit=10,
+        scope="session",
+        session_id="s1",
     )
     sql3, _ = db3._pool.conn.queries[0]
     assert "participants" not in sql3
@@ -878,6 +932,7 @@ async def test_sql_assembly_blacklist_and_participants() -> None:
 # ----------------------------------------------------------------------
 # Tokenization + search_text write points
 # ----------------------------------------------------------------------
+
 
 def test_build_search_text() -> None:
     assert build_search_text("明日方舟") == "明日 日方 方舟"
@@ -923,9 +978,16 @@ async def test_insert_writes_search_text() -> None:
     db = MemoryDatabase.__new__(MemoryDatabase)
     db._pool = _ExecPool()
     await db.insert_chat_summary(
-        document_id="d1", kind="chat_summary", platform="qq", session_id="s1",
-        group_id="", user_id="1", participants=["qq:1"], content="柠檬喜欢明日方舟",
-        occurred_at=_NOW, embedding=[0.1],
+        document_id="d1",
+        kind="chat_summary",
+        platform="qq",
+        session_id="s1",
+        group_id="",
+        user_id="1",
+        participants=["qq:1"],
+        content="柠檬喜欢明日方舟",
+        occurred_at=_NOW,
+        embedding=[0.1],
     )
     sql, params = db._pool.conn.executions[0]
     assert "search_text" in sql, "INSERT 须含 search_text 列"
@@ -947,6 +1009,7 @@ async def test_update_encoded_rewrites_search_text() -> None:
 # Hybrid retrieval dual-leg + RRF
 # ----------------------------------------------------------------------
 
+
 class _FetchSeqConn:
     """fetch stub returning canned results in call order (vector leg -> BM25 leg)."""
 
@@ -961,23 +1024,35 @@ class _FetchSeqConn:
 
 def _leg_row(row_id: int, doc_id: str, relevance: float) -> dict:
     return {
-        "id": row_id, "document_id": doc_id, "kind": "chat_summary",
-        "session_id": "s1", "user_id": "1", "content": f"内容-{doc_id}",
-        "occurred_at": _NOW, "relevance": relevance,
+        "id": row_id,
+        "document_id": doc_id,
+        "kind": "chat_summary",
+        "session_id": "s1",
+        "user_id": "1",
+        "content": f"内容-{doc_id}",
+        "occurred_at": _NOW,
+        "relevance": relevance,
     }
 
 
 async def test_hybrid_two_legs_rrf_fusion() -> None:
     db = MemoryDatabase.__new__(MemoryDatabase)
     pool = _ExecPool()
-    pool.conn = _FetchSeqConn([
-        [_leg_row(1, "vec-only", 0.9), _leg_row(2, "both", 0.8)],
-        [_leg_row(3, "bm25-only", 0.5), _leg_row(2, "both", 0.8)],
-    ])
+    pool.conn = _FetchSeqConn(
+        [
+            [_leg_row(1, "vec-only", 0.9), _leg_row(2, "both", 0.8)],
+            [_leg_row(3, "bm25-only", 0.5), _leg_row(2, "both", 0.8)],
+        ]
+    )
     db._pool = pool
     rows = await db.search_chat_summaries(
-        query_vec=[0.1], limit=20, scope="session", session_id="s1",
-        query_text="明日方舟", hybrid=True, rrf_k=60,
+        query_vec=[0.1],
+        limit=20,
+        scope="session",
+        session_id="s1",
+        query_text="明日方舟",
+        hybrid=True,
+        rrf_k=60,
     )
     assert len(pool.conn.queries) == 2, "须发出向量+BM25 两路查询"
     vec_sql, bm25_sql = pool.conn.queries[0][0], pool.conn.queries[1][0]
@@ -1001,8 +1076,7 @@ async def test_hybrid_two_legs_rrf_fusion() -> None:
             f"占位符须恰好连续覆盖 1..{len(params_i)}，实得 {sorted(phs)}"
         )
     or_params = [
-        v for v in pool.conn.queries[1][1]
-        if isinstance(v, str) and " | " in v
+        v for v in pool.conn.queries[1][1] if isinstance(v, str) and " | " in v
     ]
     assert or_params, "BM25 查询词 OR 连接"
     # "both" hit by both legs ranks highest in RRF; vec-only (vector leg #1) next; bm25-only last
@@ -1057,8 +1131,13 @@ async def test_bm25_tsv_missing_falls_back_and_latches() -> None:
     )
     db._pool = pool
     rows = await db.search_chat_summaries(
-        query_vec=[0.1], limit=20, scope="session", session_id="s1",
-        query_text="明日方舟", hybrid=True, rrf_k=60,
+        query_vec=[0.1],
+        limit=20,
+        scope="session",
+        session_id="s1",
+        query_text="明日方舟",
+        hybrid=True,
+        rrf_k=60,
     )
     assert len(pool.conn.queries) == 3, "首轮须为 tsv 探测失败 + 表达式回退共三查"
     assert "tsv @@" in pool.conn.queries[1][0], "首轮先按 tsv 列探测"
@@ -1069,8 +1148,13 @@ async def test_bm25_tsv_missing_falls_back_and_latches() -> None:
     # legacy BM25 leg -- this is the actual fusion assertion
     assert [r["document_id"] for r in rows] == ["bm25-only"], "回退轮结果正确融合"
     await db.search_chat_summaries(
-        query_vec=[0.1], limit=20, scope="session", session_id="s1",
-        query_text="明日方舟", hybrid=True, rrf_k=60,
+        query_vec=[0.1],
+        limit=20,
+        scope="session",
+        session_id="s1",
+        query_text="明日方舟",
+        hybrid=True,
+        rrf_k=60,
     )
     assert len(pool.conn.queries) == 5, "闩锁后第二轮只发两查（向量+表达式）"
     bm25_2 = pool.conn.queries[4][0]
@@ -1088,8 +1172,12 @@ async def test_hybrid_disabled_single_leg() -> None:
     pool.conn = _FetchSeqConn([[_leg_row(1, "a", 0.9)]])
     db._pool = pool
     rows = await db.search_chat_summaries(
-        query_vec=[0.1], limit=20, scope="session", session_id="s1",
-        query_text="明日方舟", hybrid=False,
+        query_vec=[0.1],
+        limit=20,
+        scope="session",
+        session_id="s1",
+        query_text="明日方舟",
+        hybrid=False,
     )
     assert len(pool.conn.queries) == 1, "关闭时单路"
     assert "rrf" not in rows[0], "关闭时行无 rrf 字段（纯向量契约不变）"
@@ -1102,7 +1190,10 @@ async def test_exclude_document_ids_clause() -> None:
     pool.conn = _FetchSeqConn([[_leg_row(1, "a", 0.9)]])
     db._pool = pool
     await db.search_chat_summaries(
-        query_vec=[0.1], limit=20, scope="session", session_id="s1",
+        query_vec=[0.1],
+        limit=20,
+        scope="session",
+        session_id="s1",
         exclude_document_ids=["d1", "d2"],
     )
     sql, params = pool.conn.queries[0]
@@ -1134,9 +1225,12 @@ async def test_hybrid_fallback_threshold_scale_guard() -> None:
 # Rolling restore (batch-count anchored: skip the latest K batches)
 # ----------------------------------------------------------------------
 
+
 def _rollout_row(doc_id: str, content: str, age_hours: float) -> dict:
     return {
-        "document_id": doc_id, "content": content, "kind": "chat_summary",
+        "document_id": doc_id,
+        "content": content,
+        "kind": "chat_summary",
         "occurred_at": _NOW - timedelta(hours=age_hours),
     }
 
@@ -1155,7 +1249,7 @@ async def test_rollout_text_and_recall_exclusion() -> None:
     text = await kernel.build_recent_rollout_text("s1")
     kernel.commit_rollout_memo("s1")
     assert text.startswith("# 更早对话摘要"), "块标题"
-    lines = [l for l in text.splitlines() if l.startswith("- ")]
+    lines = [line for line in text.splitlines() if line.startswith("- ")]
     assert len(lines) == 3
     assert lines[0] == "- 最旧一批摘要（今天）", "呈现顺序须旧→新，且带相对时间标注"
     assert "最新一批摘要" in lines[2], "呈现顺序须旧→新"
@@ -1165,7 +1259,9 @@ async def test_rollout_text_and_recall_exclusion() -> None:
     assert db.rollout_calls[0]["skip_batches"] == 10
     await kernel.search(query="Q", session_id="s1")
     assert db.search_kwargs.get("exclude_document_ids") == [
-        "old-batch", "mid-batch", "new-batch",
+        "old-batch",
+        "mid-batch",
+        "new-batch",
     ], "recall 须排除已注入滚动补回的行"
     print("PASS test_rollout_text_and_recall_exclusion")
 
@@ -1182,17 +1278,21 @@ async def test_rollout_platform_qualified() -> None:
 async def test_rollout_budget_truncation_keeps_newest() -> None:
     db = _RolloutDB(
         rollout_rows=[
-            _rollout_row("a", "A" * 900, 4),   # newest (the bridging batch next to the host window)
-            _rollout_row("b", "B" * 900, 6),   # older
+            _rollout_row(
+                "a", "A" * 900, 4
+            ),  # newest (the bridging batch next to the host window)
+            _rollout_row("b", "B" * 900, 6),  # older
         ]
     )
     kernel = _make_kernel(
-        db, window_batches=10, recent_rollout_max_chars=1000,
+        db,
+        window_batches=10,
+        recent_rollout_max_chars=1000,
         recall_time_label_enabled=False,
     )
     text = await kernel.build_recent_rollout_text("s1")
     kernel.commit_rollout_memo("s1")
-    body = [l for l in text.splitlines() if l.startswith("- ")]
+    body = [line for line in text.splitlines() if line.startswith("- ")]
     assert len(body) == 1, "预算 1000 只容得下一批"
     assert body[0].startswith("- " + "A" * 900), "超预算丢弃更旧批次、保留最新桥接批"
     await kernel.search(query="Q", session_id="s1")
@@ -1272,6 +1372,7 @@ async def test_rollout_disabled_or_no_window() -> None:
 # search_text backfill pass
 # ----------------------------------------------------------------------
 
+
 class _BackfillDB:
     def __init__(self) -> None:
         self.search_updates: list[tuple[int, str]] = []
@@ -1319,13 +1420,17 @@ async def test_with_embedding_false_omits_column() -> None:
     pool.conn = _FetchSeqConn([[_leg_row(1, "a", 0.9)]])
     db._pool = pool
     await db.search_chat_summaries(
-        query_vec=[0.1], limit=20, scope="session", session_id="s1",
+        query_vec=[0.1],
+        limit=20,
+        scope="session",
+        session_id="s1",
         with_embedding=False,
     )
     sql = pool.conn.queries[0][0]
-    assert ", embedding," not in sql and "embedding," not in sql.split(" AS relevance")[0].split("occurred_at")[-1], (
-        "with_embedding=False 时 SELECT 不携带 embedding 列"
-    )
+    assert (
+        ", embedding," not in sql
+        and "embedding," not in sql.split(" AS relevance")[0].split("occurred_at")[-1]
+    ), "with_embedding=False 时 SELECT 不携带 embedding 列"
     assert "<=> $1::vector" in sql, "排序仍用向量（WHERE/ORDER BY 不受影响）"
     print("PASS test_with_embedding_false_omits_column")
 
@@ -1334,14 +1439,15 @@ async def test_with_embedding_false_omits_column() -> None:
 # Entity hits (window dictionary + kernel directory entry)
 # ----------------------------------------------------------------------
 
+
 async def test_directory_build_filters_and_match() -> None:
     async def source(session_id: str):
         return [
-            ("阿", "qq", "1"),            # <2 chars, skipped
-            ("小王", "qq", ""),            # empty uid, skipped
+            ("阿", "qq", "1"),  # <2 chars, skipped
+            ("小王", "qq", ""),  # empty uid, skipped
             ("小王", "qq", "100"),
-            ("小王", "qq", "100"),         # duplicate, deduped
-            ("小王", "web", "200"),        # same name, multiple keys
+            ("小王", "qq", "100"),  # duplicate, deduped
+            ("小王", "web", "200"),  # same name, multiple keys
             ("阿伟", "qq", "300"),
         ]
 
@@ -1405,9 +1511,13 @@ def test_recall_hints_fields_contract() -> None:
     text / bot signals — recall candidate fetching has no bypass (removed
     in v1.7.1; the negative-existence asserts are no longer kept)."""
     import dataclasses
+
     field_names = {f.name for f in dataclasses.fields(RecallHints)}
     assert field_names == {
-        "entity_user_keys", "match_text", "bot_addressed", "bot_user_id",
+        "entity_user_keys",
+        "match_text",
+        "bot_addressed",
+        "bot_user_id",
     }
 
 
@@ -1428,6 +1538,7 @@ async def test_search_runs_main_path_only() -> None:
 def _bare_plugin():
     plugin = object.__new__(_main.NoriflowMemoryPlugin)
     from collections import OrderedDict
+
     plugin._history = OrderedDict()
     plugin._bot_user_id = "bot-1"
     plugin._config = LocalMemoryConfig()
@@ -1445,6 +1556,7 @@ def _add_line(plugin, sid, key, **kw):
         timestamp=kw.get("timestamp"),
     )
     from collections import OrderedDict
+
     bucket = plugin._history.setdefault(sid, OrderedDict())
     bucket[key] = line
 
@@ -1459,12 +1571,16 @@ _ELEMENTS = sys.modules["core.chat.message_elements"]
 
 
 def test_entity_match_text_includes_at_nicknames() -> None:
-    msg = _Msg([
-        _ELEMENTS.At(pid="100", nickname="小王"),
-        _ELEMENTS.Text(text=" 你上次说的"),
-        _ELEMENTS.Reply(message_id="99988777"),
-    ])
-    text = _main.NoriflowMemoryPlugin._entity_match_text([_Msg([_ELEMENTS.Text(text="纯文本")]), msg])
+    msg = _Msg(
+        [
+            _ELEMENTS.At(pid="100", nickname="小王"),
+            _ELEMENTS.Text(text=" 你上次说的"),
+            _ELEMENTS.Reply(message_id="99988777"),
+        ]
+    )
+    text = _main.NoriflowMemoryPlugin._entity_match_text(
+        [_Msg([_ELEMENTS.Text(text="纯文本")]), msg]
+    )
     assert "小王" in text
     assert "你上次说的" in text
     assert "99988777" not in text, "Reply 元素只含 ID，不进匹配面"
@@ -1472,15 +1588,28 @@ def test_entity_match_text_includes_at_nicknames() -> None:
 
 def test_reply_quote_text_cache_lookup() -> None:
     plugin = _bare_plugin()
-    _add_line(plugin, "sid-1", "ref-old", uid="100", line="[09-01 10:00][小王]我们聊过的那家店")
-    _add_line(plugin, "sid-1", "ref-new", uid="200", line="[09-08 10:00][阿伟]他上次说的话")
+    _add_line(
+        plugin,
+        "sid-1",
+        "ref-old",
+        uid="100",
+        line="[09-01 10:00][小王]我们聊过的那家店",
+    )
+    _add_line(
+        plugin, "sid-1", "ref-new", uid="200", line="[09-08 10:00][阿伟]他上次说的话"
+    )
 
-    msg = _Msg([_ELEMENTS.Reply(message_id="ref-old"), _ELEMENTS.Reply(message_id="ref-new")])
+    msg = _Msg(
+        [_ELEMENTS.Reply(message_id="ref-old"), _ELEMENTS.Reply(message_id="ref-new")]
+    )
     quote = plugin._reply_quote_text([msg], "sid-1")
     assert "我们聊过的那家店" in quote and "他上次说的话" in quote
 
     # miss: the quoted target is not in the cache (or no session cache) -> empty (not merged into the query)
-    assert plugin._reply_quote_text([_Msg([_ELEMENTS.Reply(message_id="gone")])], "sid-1") == ""
+    assert (
+        plugin._reply_quote_text([_Msg([_ELEMENTS.Reply(message_id="gone")])], "sid-1")
+        == ""
+    )
     assert plugin._reply_quote_text([msg], "sid-other") == ""
     # no Reply elements -> empty
     assert plugin._reply_quote_text([_Msg([_ELEMENTS.Text(text="hi")])], "sid-1") == ""
@@ -1489,8 +1618,13 @@ def test_reply_quote_text_cache_lookup() -> None:
     _add_line(plugin, "sid-2", "r1", uid="1", line="文本一")
     _add_line(plugin, "sid-2", "r2", uid="2", line="文本二")
     _add_line(plugin, "sid-2", "r3", uid="3", line="文本三")
-    msg3 = _Msg([_ELEMENTS.Reply(message_id="r1"), _ELEMENTS.Reply(message_id="r2"),
-                 _ELEMENTS.Reply(message_id="r3")])
+    msg3 = _Msg(
+        [
+            _ELEMENTS.Reply(message_id="r1"),
+            _ELEMENTS.Reply(message_id="r2"),
+            _ELEMENTS.Reply(message_id="r3"),
+        ]
+    )
     quote3 = plugin._reply_quote_text([msg3], "sid-2")
     assert quote3.count("文本") == 2
 
@@ -1521,7 +1655,11 @@ def test_persona_candidates_entity_level() -> None:
     candidates = plugin._persona_candidates(
         [_PMsg("123", "发起人"), _PMsg("123", "发起人")],
         "qq",
-        entity_entries=[("发起人", "qq", "123"), ("小王", "qq", "100"), ("bot名", "qq", "bot-1")],
+        entity_entries=[
+            ("发起人", "qq", "123"),
+            ("小王", "qq", "100"),
+            ("bot名", "qq", "bot-1"),
+        ],
     )
     ids = [c.user_id for c in candidates]
     assert ids == ["123", "100"], "发起人先收（词典同名去重），小王补位，bot 排除"

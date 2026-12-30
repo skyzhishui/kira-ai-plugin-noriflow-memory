@@ -1100,6 +1100,18 @@ html[data-theme="light"] .modal {
 }
 
 /* ---------------- 设置 ---------------- */
+.transfer-card { overflow-wrap: anywhere; }
+.transfer-card p { font-size: 13px; line-height: 1.65; margin: 6px 0; }
+.transfer-form { min-width: 0; margin: 0; padding: 0; border: 0; }
+.transfer-form legend { font-weight: 600; padding: 0; }
+.transfer-form label { display: block; margin: 10px 0; font-size: 14px; }
+.transfer-field input { display: block; margin-top: 6px; width: 100%; max-width: 600px; box-sizing: border-box; }
+.transfer-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0; }
+.transfer-card table { width: 100%; max-width: 600px; font-variant-numeric: tabular-nums; }
+.transfer-card :is(td, th):not(:first-child) { text-align: right; }
+.transfer-card progress { width: 100%; accent-color: var(--violet); }
+.transfer-card summary { margin-top: 12px; font-size: 13px; cursor: pointer; }
+.transfer-error { color: var(--danger, #b44159); }
 .cfg-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));

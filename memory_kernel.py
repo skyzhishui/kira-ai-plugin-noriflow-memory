@@ -44,16 +44,17 @@ no burned LLM budget).
 
 from __future__ import annotations
 
-from core.logging_manager import get_logger
-
 import asyncio
 import hashlib
 import math
 import time
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Awaitable, Callable, Optional, TypeVar
+from typing import TypeVar
+
+from core.logging_manager import get_logger
 
 from . import time_labels
 from .alias_store import (
@@ -118,6 +119,7 @@ class MemoryDBUnavailable(RuntimeError):
     document_id after a rejection) - that let a batch be marked consumed
     while never actually being persisted, a silent loss.
     """
+
 
 # Valid scope values
 _VALID_SCOPES = frozenset({"session", "user", "user_session"})
@@ -210,14 +212,18 @@ class _EntityDirectory:
     _TTL_SECONDS = 600.0
     _MAX_SESSIONS = 256
     _MIN_NAME_LEN = 2  # single-char names ("阿"/"好") mis-hit too often,
-                       # not admitted into the directory
+    # not admitted into the directory
     _MAX_HINT_ENTRIES = 4  # per-round hit-entry cap (guards candidate
-                           # storms from duplicate names / common-word
-                           # nicknames)
+    # storms from duplicate names / common-word
+    # nicknames)
 
-    def __init__(self, source: Optional[Callable[[str], Awaitable[list[tuple[str, str, str]]]]]):
+    def __init__(
+        self, source: Callable[[str], Awaitable[list[tuple[str, str, str]]]] | None
+    ):
         self._source = source
-        self._cache: OrderedDict[str, tuple[float, dict[str, dict[tuple[str, str], str]]]] = OrderedDict()
+        self._cache: OrderedDict[
+            str, tuple[float, dict[str, dict[tuple[str, str], str]]]
+        ] = OrderedDict()
 
     async def match(self, session_id: str, text: str) -> list[tuple[str, str, str]]:
         """Return text-hit entries [(name, platform, uid)] (deduped,
@@ -237,7 +243,8 @@ class _EntityDirectory:
                 pairs = await self._source(session_id)
             except Exception:
                 logger.warning(
-                    "实体词典构建失败（本轮词典路跳过）session=%s", session_id,
+                    "实体词典构建失败（本轮词典路跳过）session=%s",
+                    session_id,
                     exc_info=True,
                 )
                 return []
@@ -294,13 +301,14 @@ class LocalMemoryKernel:
         circuit_breaker: MemoryDBCircuitBreaker,
         config: LocalMemoryConfig,
         bot_id: str,
-        encoder: Optional[MemoryEncoder] = None,
+        encoder: MemoryEncoder | None = None,
         bot_nickname: str = "",
         rerank_client: KiraRerankClient | None = None,
         history_window_provider: Callable[[], int] | None = None,
         host_tz_provider: Callable[[], object] | None = None,
         recall_log: RecallLogWriter | None = None,
-        directory_source: Optional[Callable[[str], Awaitable[list[tuple[str, str, str]]]]] = None,
+        directory_source: Callable[[str], Awaitable[list[tuple[str, str, str]]]]
+        | None = None,
     ) -> None:
         """Initialize the memory kernel.
 
@@ -428,9 +436,9 @@ class LocalMemoryKernel:
         platform: str = "",
         group_id: str = "",
         kind: str = "chat_summary",
-        timestamp: Optional[datetime] = None,
+        timestamp: datetime | None = None,
         bot_id: str = "",
-        participant_user_ids: Optional[list[tuple[str, str]]] = None,
+        participant_user_ids: list[tuple[str, str]] | None = None,
         summarized: bool = True,
         apply_write_dedup: bool = False,
     ) -> str:
@@ -545,8 +553,11 @@ class LocalMemoryKernel:
                 logger.warning(
                     "写入侧近重去重命中: document_id=%s session=%s 跳过摘要写入"
                     "（与最近 %d 批最高 cosine=%.3f ≥ 阈值 %.2f）",
-                    document_id, session_id, self.config.write_dedup_window,
-                    best, self.config.write_dedup_threshold,
+                    document_id,
+                    session_id,
+                    self.config.write_dedup_window,
+                    best,
+                    self.config.write_dedup_threshold,
                 )
                 return document_id
 
@@ -577,51 +588,51 @@ class LocalMemoryKernel:
         user_id: str = "",
         platform: str = "",
         group_id: str = "",
-        timestamp: Optional[datetime] = None,
+        timestamp: datetime | None = None,
         bot_id: str = "",
-        participant_user_ids: Optional[list[tuple[str, str]]] = None,
+        participant_user_ids: list[tuple[str, str]] | None = None,
     ) -> list[str]:
         """Ingest raw conversation text (on-endpoint dual-channel write after
-        encoding).
+          encoding).
 
-        The signature stays consistent with the upstream nori
-        retain_encoded contract
-      (for experience/data interoperability).
+          The signature stays consistent with the upstream nori
+          retain_encoded contract
+        (for experience/data interoperability).
 
-        Channel 1 (chat_summary table): the fidelity summary produced by
-        encoding (covers only this round's batch),
-          document_id/participants strategy is the same as single-channel
-          ingest, recallable;
-        Channel 2 (fact raw table): each EncodedFact is written independently
-        to memory_persona_fact_raw,
-          extracted_flag=0 awaiting the merge agent (M4) to cluster and
-          score, does not participate in recall;
-          evidence_key={session_id}|{occurred_at:date} is the later scoring
-          dedup key, document_id idempotency granularity aligns with it
-          (same-session same-day dedup; cross-session / cross-day recurrence
-          is stored as an independent piece of evidence for scoring).
+          Channel 1 (chat_summary table): the fidelity summary produced by
+          encoding (covers only this round's batch),
+            document_id/participants strategy is the same as single-channel
+            ingest, recallable;
+          Channel 2 (fact raw table): each EncodedFact is written independently
+          to memory_persona_fact_raw,
+            extracted_flag=0 awaiting the merge agent (M4) to cluster and
+            score, does not participate in recall;
+            evidence_key={session_id}|{occurred_at:date} is the later scoring
+            dedup key, document_id idempotency granularity aligns with it
+            (same-session same-day dedup; cross-session / cross-day recurrence
+            is stored as an independent piece of evidence for scoring).
 
-        Encoding degradation chain (graceful degradation):
-        - encoder is None (not assembled) -> raw text goes through the
-          chat_summary single channel as-is;
-        - encode() raises or the output is unparseable -> internal fail-open
-          returns (raw text, [], False),
-          i.e. single-channel behavior, does not block retain;
-        - degraded raw rows written with summarized=false: do not participate
-          in recall (filtered at retrieval), re-encoded by the
-          merge agent's backfill pass after the LLM recovers (summary
-          rewritten into the same row + facts
-          into the fact table), data not lost, context not polluted.
+          Encoding degradation chain (graceful degradation):
+          - encoder is None (not assembled) -> raw text goes through the
+            chat_summary single channel as-is;
+          - encode() raises or the output is unparseable -> internal fail-open
+            returns (raw text, [], False),
+            i.e. single-channel behavior, does not block retain;
+          - degraded raw rows written with summarized=false: do not participate
+            in recall (filtered at retrieval), re-encoded by the
+            merge agent's backfill pass after the LLM recovers (summary
+            rewritten into the same row + facts
+            into the fact table), data not lost, context not polluted.
 
-        Args:
-            conversation_text: conversation text with timestamps and speaker
-                identifiers (including uid),
-                containing the history-context / this-round-batch separator
-                marker lines (envelope assembly).
-            All remaining parameters have the same semantics as ingest.
+          Args:
+              conversation_text: conversation text with timestamps and speaker
+                  identifiers (including uid),
+                  containing the history-context / this-round-batch separator
+                  marker lines (envelope assembly).
+              All remaining parameters have the same semantics as ingest.
 
-        Returns:
-            document_id list (one summary + one per fact).
+          Returns:
+              document_id list (one summary + one per fact).
         """
         if not conversation_text:
             # Guard before the encoder-None branch: an empty input must be a
@@ -634,19 +645,21 @@ class LocalMemoryKernel:
                 "retain_encoded: encoder 未装配，原文按 chat_summary 单通道写入"
                 "（summarized=false，待补编码）"
             )
-            return [await self.ingest(
-                content=conversation_text,
-                session_id=session_id,
-                user_id=user_id,
-                memory_category=KnowledgeType.EPISODIC,
-                platform=platform,
-                group_id=group_id,
-                kind="chat_summary",
-                timestamp=timestamp,
-                bot_id=bot_id or self.bot_id,
-                participant_user_ids=participant_user_ids,
-                summarized=False,
-            )]
+            return [
+                await self.ingest(
+                    content=conversation_text,
+                    session_id=session_id,
+                    user_id=user_id,
+                    memory_category=KnowledgeType.EPISODIC,
+                    platform=platform,
+                    group_id=group_id,
+                    kind="chat_summary",
+                    timestamp=timestamp,
+                    bot_id=bot_id or self.bot_id,
+                    participant_user_ids=participant_user_ids,
+                    summarized=False,
+                )
+            ]
 
         # Circuit-open rejection period: the write path rejects outright;
         # writing the raw text anyway is busywork and would silently lose
@@ -701,7 +714,8 @@ class LocalMemoryKernel:
                 # the cluster)
                 if f.related_user_ids:
                     cleaned = [
-                        r for r in f.related_user_ids
+                        r
+                        for r in f.related_user_ids
                         if (r or "").strip() != effective_bot_id
                     ]
                     if len(cleaned) != len(f.related_user_ids):
@@ -762,20 +776,22 @@ class LocalMemoryKernel:
         # summarized=false, stays out of recall, and is re-encoded by the
         # merge agent's backfill pass; encoded summaries enable write-side
         # near-duplicate dedup
-        doc_ids.append(await self.ingest(
-            content=summary or conversation_text,
-            session_id=session_id,
-            user_id=user_id,
-            memory_category=KnowledgeType.EPISODIC,
-            platform=platform,
-            group_id=group_id,
-            kind="chat_summary",
-            timestamp=timestamp,
-            bot_id=bot_id or self.bot_id,
-            participant_user_ids=participant_user_ids,
-            summarized=encoded_ok,
-            apply_write_dedup=True,
-        ))
+        doc_ids.append(
+            await self.ingest(
+                content=summary or conversation_text,
+                session_id=session_id,
+                user_id=user_id,
+                memory_category=KnowledgeType.EPISODIC,
+                platform=platform,
+                group_id=group_id,
+                kind="chat_summary",
+                timestamp=timestamp,
+                bot_id=bot_id or self.bot_id,
+                participant_user_ids=participant_user_ids,
+                summarized=encoded_ok,
+                apply_write_dedup=True,
+            )
+        )
         return doc_ids
 
     async def write_fact(
@@ -789,8 +805,8 @@ class LocalMemoryKernel:
         group_id: str,
         user_id: str,
         display_name: str = "",
-        replaces_cluster_id: Optional[int] = None,
-        occurred_at: Optional[datetime] = None,
+        replaces_cluster_id: int | None = None,
+        occurred_at: datetime | None = None,
     ) -> dict:
         """Active fact write (the deterministic direct-cluster path of the
         memory_write tool).
@@ -852,20 +868,19 @@ class LocalMemoryKernel:
             # silently defaulting on the immediate-effect promise
             logger.warning(
                 "主动事实写入向量化失败（embedding 不可用），"
-                "置 NULL 落库等补算回填: %s", document_id
+                "置 NULL 落库等补算回填: %s",
+                document_id,
             )
 
         cfg = self.config
         start_score = (
-            cfg.score_start_high
-            if confidence == "high"
-            else cfg.score_start_medium
+            cfg.score_start_high if confidence == "high" else cfg.score_start_medium
         )
 
         async def _write(doc_id: str) -> dict:
             """Land a raw row under the given idempotent key and run
             cluster/replace, returning the merge summary."""
-            row_id: Optional[int] = None
+            row_id: int | None = None
 
             async def _insert() -> None:
                 nonlocal row_id
@@ -885,9 +900,10 @@ class LocalMemoryKernel:
                     embedding=embedding,
                 )
 
-            if not await self._guarded(
-                _insert, description=f"主动事实写入 {doc_id}"
-            ) or row_id is None:
+            if (
+                not await self._guarded(_insert, description=f"主动事实写入 {doc_id}")
+                or row_id is None
+            ):
                 raise MemoryDBUnavailable(f"主动事实写入失败: {doc_id}")
 
             summary: dict = {}
@@ -896,10 +912,7 @@ class LocalMemoryKernel:
                 nonlocal summary
                 summary = await self.db.apply_fact_merge(
                     fact_id=row_id,
-                    action=(
-                        "replace" if replaces_cluster_id is not None
-                        else "create"
-                    ),
+                    action=("replace" if replaces_cluster_id is not None else "create"),
                     cluster_id=replaces_cluster_id,
                     evidence_key=evidence_key,
                     occurred_at=occurred,
@@ -910,17 +923,15 @@ class LocalMemoryKernel:
                     naming_promote_threshold=cfg.naming_promote_threshold,
                 )
 
-            if not await self._guarded(
-                _apply, description=f"主动事实成簇 {doc_id}"
-            ) or not summary:
+            if (
+                not await self._guarded(_apply, description=f"主动事实成簇 {doc_id}")
+                or not summary
+            ):
                 raise MemoryDBUnavailable(f"主动事实成簇失败: {doc_id}")
             return summary
 
         summary = await _write(document_id)
-        if (
-            summary.get("action") == "skipped"
-            and replaces_cluster_id is not None
-        ):
+        if summary.get("action") == "skipped" and replaces_cluster_id is not None:
             # Same-day correction back to an older statement: the original
             # statement was written today and its row is already consumed,
             # so the optimistic lock rejects re-clustering -- correction
@@ -944,7 +955,7 @@ class LocalMemoryKernel:
         platform: str,
         session_id: str,
         group_id: str,
-        timestamp: Optional[datetime],
+        timestamp: datetime | None,
     ) -> list[str]:
         """Batch-write encoded facts into memory_persona_fact_raw.
 
@@ -986,27 +997,29 @@ class LocalMemoryKernel:
         )
 
         doc_ids: list[str] = []
-        for fact, embedding in zip(facts, vectors):
+        for fact, embedding in zip(facts, vectors, strict=False):
             content_hash = hashlib.md5(fact.statement.encode()).hexdigest()[:12]
-            uids = sorted(
-                set([fact.user_id] + [r for r in fact.related_user_ids if r])
+            uids = sorted(set([fact.user_id] + [r for r in fact.related_user_ids if r]))
+            document_id = (
+                f"{fact_document_id(uids, session_id, occurred_at)}-{content_hash}"
             )
-            document_id = f"{fact_document_id(uids, session_id, occurred_at)}-{content_hash}"
             ok = await self._guarded(
-                lambda: self.db.insert_persona_fact_raw(
-                    document_id=document_id,
-                    platform=platform,
-                    user_id=fact.user_id,
-                    related_user_ids=fact.related_user_ids,
-                    display_name=fact.display_name,
-                    category=fact.category,
-                    statement=fact.statement,
-                    confidence=fact.confidence,
-                    session_id=session_id,
-                    group_id=group_id,
-                    evidence_key=evidence_key,
-                    occurred_at=occurred_at,
-                    embedding=embedding,
+                lambda fact=fact, embedding=embedding, document_id=document_id: (
+                    self.db.insert_persona_fact_raw(
+                        document_id=document_id,
+                        platform=platform,
+                        user_id=fact.user_id,
+                        related_user_ids=fact.related_user_ids,
+                        display_name=fact.display_name,
+                        category=fact.category,
+                        statement=fact.statement,
+                        confidence=fact.confidence,
+                        session_id=session_id,
+                        group_id=group_id,
+                        evidence_key=evidence_key,
+                        occurred_at=occurred_at,
+                        embedding=embedding,
+                    )
                 ),
                 description=f"事实写入 {document_id}",
             )
@@ -1062,7 +1075,7 @@ class LocalMemoryKernel:
         relations: list[EncodedRelation],
         platform: str,
         session_id: str,
-        timestamp: Optional[datetime],
+        timestamp: datetime | None,
         bot_user_id: str = "",
     ) -> list[str]:
         """Write encoded relation triples into memory_entity_edge with zero LLM
@@ -1133,7 +1146,9 @@ class LocalMemoryKernel:
                     "occurred_at": occurred_at,
                     "evidence_key": evidence_key,
                     "is_bot_edge": edge_has_bot_endpoint(
-                        rel.subject_user_id, rel.object_user_id, self._bot_uid_forms_all(bot_user_id)
+                        rel.subject_user_id,
+                        rel.object_user_id,
+                        self._bot_uid_forms_all(bot_user_id),
                     ),
                     "min_evidence": min_evidence,
                 }
@@ -1161,12 +1176,12 @@ class LocalMemoryKernel:
         platform: str = "",
         bot_id: str = "",
         cross_session: bool = False,
-        exclude_kinds: Optional[list[str]] = None,
+        exclude_kinds: list[str] | None = None,
         scope: str = "session",
-        user_ids: Optional[list[str]] = None,
+        user_ids: list[str] | None = None,
         per_user: bool = False,
-        entity_user_keys: Optional[list[str]] = None,
-        entity_user_ids: Optional[list[str]] = None,
+        entity_user_keys: list[str] | None = None,
+        entity_user_ids: list[str] | None = None,
         turn_id: str = "",
         session_type: str = "",
         memo_platform: str = "",
@@ -1321,17 +1336,26 @@ class LocalMemoryKernel:
                 self._embed_cooldown_warned = True
                 logger.warning(
                     "召回跳过：嵌入上游冷却中（剩余 %.1fs）——本窗口内后续跳过降为 debug session=%s",
-                    remaining, session_id,
+                    remaining,
+                    session_id,
                 )
             else:
                 logger.debug(
                     "recall 跳过：embedding 冷却中（剩余 %.1fs）session=%s",
-                    remaining, session_id,
+                    remaining,
+                    session_id,
                 )
             self._log_search(
-                session_id=session_id, query=query, scope=scope, top_k=top_k,
-                candidates_n=0, exclude_batches=0, expansion_n=0,
-                threshold_dropped=0, dedup_dropped=0, rows=[],
+                session_id=session_id,
+                query=query,
+                scope=scope,
+                top_k=top_k,
+                candidates_n=0,
+                exclude_batches=0,
+                expansion_n=0,
+                threshold_dropped=0,
+                dedup_dropped=0,
+                rows=[],
                 skipped="embed_cooldown",
             )
             return []
@@ -1390,20 +1414,32 @@ class LocalMemoryKernel:
             query_vec = embed_task.result()
         except Exception as exc:
             self._log_search(
-                session_id=session_id, query=query, scope=scope, top_k=top_k,
-                candidates_n=0, exclude_batches=window_batches,
+                session_id=session_id,
+                query=query,
+                scope=scope,
+                top_k=top_k,
+                candidates_n=0,
+                exclude_batches=window_batches,
                 expansion_n=len(expanded_keys) + len(expanded_uids),
-                threshold_dropped=0, dedup_dropped=0, rows=[],
+                threshold_dropped=0,
+                dedup_dropped=0,
+                rows=[],
                 skipped="embed_timeout" if is_upstream_timeout(exc) else "embed_error",
             )
             return []
         if query_vec is None:
             logger.warning("recall 查询向量化失败（embedding 不可用），返回空结果")
             self._log_search(
-                session_id=session_id, query=query, scope=scope, top_k=top_k,
-                candidates_n=0, exclude_batches=window_batches,
+                session_id=session_id,
+                query=query,
+                scope=scope,
+                top_k=top_k,
+                candidates_n=0,
+                exclude_batches=window_batches,
                 expansion_n=len(expanded_keys) + len(expanded_uids),
-                threshold_dropped=0, dedup_dropped=0, rows=[],
+                threshold_dropped=0,
+                dedup_dropped=0,
+                rows=[],
                 skipped="embed_error",
             )
             return []
@@ -1447,50 +1483,59 @@ class LocalMemoryKernel:
         # pipeline of filtering/expansion/exclusion/hybrid applies here,
         # quota is introduced only at the truncation stage;
         # with_participants supports ownership judgment)
-        rows = await self._guarded_call(
-            lambda: self.db.search_chat_summaries(
-                query_vec=query_vec,
-                limit=n_candidates,
-                scope=scope,
-                session_id=session_id,
-                platform=platform,
-                cross_session=cross_session,
-                user_keys=keys or None,
-                user_ids=uids or None,
-                exclude_kinds=exclude_kinds,
-                exclude_content_keywords=self.config.topic_blacklist or None,
-                expanded_user_keys=expanded_keys or None,
-                expanded_user_ids=expanded_uids or None,
-                entity_user_keys=entity_user_keys if scope == "session" else None,
-                entity_user_ids=entity_user_ids if scope == "session" else None,
-                exclude_recent_batches=window_batches,
-                query_text=query,
-                hybrid=self.config.hybrid_search_enabled,
-                rrf_k=self.config.hybrid_rrf_k,
-                exclude_document_ids=self._injected_excluded_ids(
-                    session_id,
-                    turn_id,
-                    memo_platform or platform,
-                    session_type,
+        rows = (
+            await self._guarded_call(
+                lambda: self.db.search_chat_summaries(
+                    query_vec=query_vec,
+                    limit=n_candidates,
+                    scope=scope,
+                    session_id=session_id,
+                    platform=platform,
+                    cross_session=cross_session,
+                    user_keys=keys or None,
+                    user_ids=uids or None,
+                    exclude_kinds=exclude_kinds,
+                    exclude_content_keywords=self.config.topic_blacklist or None,
+                    expanded_user_keys=expanded_keys or None,
+                    expanded_user_ids=expanded_uids or None,
+                    entity_user_keys=entity_user_keys if scope == "session" else None,
+                    entity_user_ids=entity_user_ids if scope == "session" else None,
+                    exclude_recent_batches=window_batches,
+                    query_text=query,
+                    hybrid=self.config.hybrid_search_enabled,
+                    rrf_k=self.config.hybrid_rrf_k,
+                    exclude_document_ids=self._injected_excluded_ids(
+                        session_id,
+                        turn_id,
+                        memo_platform or platform,
+                        session_type,
+                    ),
+                    with_embedding=(
+                        self.config.dedup_similarity_threshold > 0
+                        and not lazy_embeddings
+                    ),
+                    with_participants=is_per_user,
                 ),
-                with_embedding=(
-                    self.config.dedup_similarity_threshold > 0
-                    and not lazy_embeddings
-                ),
-                with_participants=is_per_user,
-            ),
-            description="recall 检索",
-        ) or []
+                description="recall 检索",
+            )
+            or []
+        )
 
         # The shared config can also change during candidate retrieval.
         self.clear_disabled_network_cooldown()
         candidates_n = len(rows)
         if not rows:
             self._log_search(
-                session_id=session_id, query=query, scope=scope, top_k=top_k,
-                candidates_n=0, exclude_batches=window_batches,
+                session_id=session_id,
+                query=query,
+                scope=scope,
+                top_k=top_k,
+                candidates_n=0,
+                exclude_batches=window_batches,
                 expansion_n=len(expanded_keys) + len(expanded_uids),
-                threshold_dropped=0, dedup_dropped=0, rows=[],
+                threshold_dropped=0,
+                dedup_dropped=0,
+                rows=[],
             )
             return []
 
@@ -1509,12 +1554,14 @@ class LocalMemoryKernel:
                     self._rerank_cooldown_warned = True
                     logger.warning(
                         "重排序跳过：rerank 上游冷却中（剩余 %.1fs）——本窗口内后续跳过降为 debug session=%s",
-                        remaining, session_id,
+                        remaining,
+                        session_id,
                     )
                 else:
                     logger.debug(
                         "rerank 跳过：冷却中（剩余 %.1fs）session=%s",
-                        remaining, session_id,
+                        remaining,
+                        session_id,
                     )
                 rows = self._sort_by_relevance(rows)
             else:
@@ -1528,7 +1575,8 @@ class LocalMemoryKernel:
                     # cancellation (httpx does).
                     ranked = await asyncio.wait_for(
                         self._invoke_rerank(
-                            query, [r["content"] for r in rows],
+                            query,
+                            [r["content"] for r in rows],
                             use_sigmoid=use_sigmoid,
                         ),
                         timeout=self.config.recall_rerank_timeout_ms / 1000.0,
@@ -1541,10 +1589,12 @@ class LocalMemoryKernel:
                     for idx, row in enumerate(rows):
                         row["score"] = score_by_index.get(idx, sentinel)
                     rows = [
-                        row for _, row in sorted(
+                        row
+                        for _, row in sorted(
                             enumerate(rows),
                             key=lambda entry: (
-                                entry[1]["score"], entry[0] in score_by_index
+                                entry[1]["score"],
+                                entry[0] in score_by_index,
                             ),
                             reverse=True,
                         )
@@ -1576,7 +1626,9 @@ class LocalMemoryKernel:
                                 self._rerank_cooldown_warned = False
                                 logger.warning(
                                     "重排序连续超时（%d 次），退化纯向量序；冷却 %.0fs session=%s",
-                                    _TIMEOUT_STREAK_TRIP, window, session_id,
+                                    _TIMEOUT_STREAK_TRIP,
+                                    window,
+                                    session_id,
                                 )
                             else:
                                 logger.warning(
@@ -1629,9 +1681,7 @@ class LocalMemoryKernel:
         # scale and is filtered as usual.
         threshold_dropped = 0
         threshold = self.config.recall_relevance_threshold
-        score_is_rrf = (
-            not score_is_absolute and bool(rows) and "rrf" in rows[0]
-        )
+        score_is_rrf = not score_is_absolute and bool(rows) and "rrf" in rows[0]
         if score_is_rrf and threshold > 0:
             logger.info(
                 "混合降级序（RRF 相对分）跳过相关度阈值 %.2f（刻度不适用）",
@@ -1639,10 +1689,7 @@ class LocalMemoryKernel:
             )
             threshold = 0.0
         if threshold > 0:
-            kept_threshold = [
-                r for r in rows
-                if float(r["score"]) >= threshold
-            ]
+            kept_threshold = [r for r in rows if float(r["score"]) >= threshold]
             threshold_dropped = len(rows) - len(kept_threshold)
             rows = kept_threshold
 
@@ -1715,9 +1762,7 @@ class LocalMemoryKernel:
             # always kept, so kept_rows reaches top_k before idx crosses
             # the chunk boundary. The latch below therefore only ever
             # engages for genuine mid-pool paging failures.
-            await self._load_dedup_vectors(
-                rows, 0, dedup_chunk, fetch_embeddings_by_id
-            )
+            await self._load_dedup_vectors(rows, 0, dedup_chunk, fetch_embeddings_by_id)
             loaded_upto = min(len(rows), dedup_chunk)
         keep_bound = len(rows) if is_per_user else top_k
         if sim_threshold > 0 and rows:
@@ -1726,11 +1771,7 @@ class LocalMemoryKernel:
             for idx, row in enumerate(rows):
                 if len(kept_rows) >= keep_bound:
                     break
-                if (
-                    lazy_embeddings
-                    and not dedup_fetch_dead
-                    and idx >= loaded_upto
-                ):
+                if lazy_embeddings and not dedup_fetch_dead and idx >= loaded_upto:
                     fetched = await self._load_dedup_vectors(
                         rows,
                         loaded_upto,
@@ -1758,7 +1799,9 @@ class LocalMemoryKernel:
                             # None on length mismatch).
                             if len(unit) != len(kept_vec):
                                 continue
-                            cosine = sum(a * b for a, b in zip(unit, kept_vec))
+                            cosine = sum(
+                                a * b for a, b in zip(unit, kept_vec, strict=True)
+                            )
                             if cosine >= sim_threshold:
                                 is_dup = True
                                 break
@@ -1775,7 +1818,9 @@ class LocalMemoryKernel:
             if dedup_dropped:
                 logger.info(
                     "近重复去重: %d -> %d 条（cosine 阈值 %.2f）",
-                    len(rows), len(kept_rows), sim_threshold,
+                    len(rows),
+                    len(kept_rows),
+                    sim_threshold,
                 )
             rows = kept_rows
 
@@ -1797,10 +1842,15 @@ class LocalMemoryKernel:
         self._fire_reinforcement(rows)
 
         self._log_search(
-            session_id=session_id, query=query, scope=scope, top_k=top_k,
-            candidates_n=candidates_n, exclude_batches=window_batches,
+            session_id=session_id,
+            query=query,
+            scope=scope,
+            top_k=top_k,
+            candidates_n=candidates_n,
+            exclude_batches=window_batches,
             expansion_n=len(expanded_keys) + len(expanded_uids),
-            threshold_dropped=threshold_dropped, dedup_dropped=dedup_dropped,
+            threshold_dropped=threshold_dropped,
+            dedup_dropped=dedup_dropped,
             rows=rows,
         )
 
@@ -1856,12 +1906,15 @@ class LocalMemoryKernel:
             if skipped:
                 logger.debug(
                     "实体别名歧义跳过 session=%s: %s",
-                    session_id, ",".join(sorted(set(skipped))),
+                    session_id,
+                    ",".join(sorted(set(skipped))),
                 )
         if window or len(entries) > len(window):
             logger.debug(
                 "实体命中 session=%s: 窗口=%d 持久=%d | %s",
-                session_id, len(window), len(entries) - len(window),
+                session_id,
+                len(window),
+                len(entries) - len(window),
                 " ".join(f"{n}[{p}:{u}]" for n, p, u in entries),
             )
         return entries[: _EntityDirectory._MAX_HINT_ENTRIES]
@@ -1874,7 +1927,7 @@ class LocalMemoryKernel:
 
     def make_recall_hints(
         self,
-        entity_user_keys: Optional[list[str]] = None,
+        entity_user_keys: list[str] | None = None,
         match_text: str = "",
         bot_addressed: bool = False,
         bot_user_id: str = "",
@@ -1929,9 +1982,9 @@ class LocalMemoryKernel:
         cross_session: bool = False,
         exclude_person_facts: bool = False,
         scope: str = "session",
-        user_ids: Optional[list[str]] = None,
+        user_ids: list[str] | None = None,
         per_user: bool = False,
-        hints: Optional[RecallHints] = None,
+        hints: RecallHints | None = None,
         turn_id: str = "",
         session_type: str = "",
     ) -> str:
@@ -1979,9 +2032,9 @@ class LocalMemoryKernel:
         cross_session: bool = False,
         exclude_person_facts: bool = False,
         scope: str = "session",
-        user_ids: Optional[list[str]] = None,
+        user_ids: list[str] | None = None,
         per_user: bool = False,
-        hints: Optional[RecallHints] = None,
+        hints: RecallHints | None = None,
         turn_id: str = "",
         session_type: str = "",
     ) -> str:
@@ -2057,16 +2110,14 @@ class LocalMemoryKernel:
         # recall which passes no hints. Master-switched by recall_hint_enabled;
         # matching failure is fail-open and never blocks the main path.
         entity_keys = list(hints.entity_user_keys) if hints is not None else []
-        if (
-            not entity_keys
-            and self.config.recall_hint_enabled
-            and query.strip()
-        ):
+        if not entity_keys and self.config.recall_hint_enabled and query.strip():
             try:
                 entries = await self.entity_hint_entries(session_id, query)
                 entity_keys = [f"{p}:{u}" if p else u for _, p, u in entries]
             except Exception:
-                logger.warning("问及他人召回：query 实体匹配失败（忽略）", exc_info=True)
+                logger.warning(
+                    "问及他人召回：query 实体匹配失败（忽略）", exc_info=True
+                )
                 entity_keys = []
         # Derive bare uids from "platform:uid" composite keys (platform-less
         # bare keys go straight into the uid list)
@@ -2119,21 +2170,28 @@ class LocalMemoryKernel:
         blacklist_dropped = 0
         if blacklist:
             filtered = [
-                item for item in items
+                item
+                for item in items
                 if not any(kw in item.content for kw in blacklist)
             ]
             blacklist_dropped = len(items) - len(filtered)
             if blacklist_dropped:
                 logger.info(
                     "话题黑名单过滤: %d -> %d 条记忆（黑名单: %s）",
-                    len(items), len(filtered), blacklist,
+                    len(items),
+                    len(filtered),
+                    blacklist,
                 )
             items = filtered
 
         if not items:
             self._log_inject(
-                session_id=session_id, query=query, top_k=top_k,
-                blacklist_dropped=blacklist_dropped, injected=[], truncated=False,
+                session_id=session_id,
+                query=query,
+                top_k=top_k,
+                blacklist_dropped=blacklist_dropped,
+                injected=[],
+                truncated=False,
             )
             return relation_section
 
@@ -2159,7 +2217,8 @@ class LocalMemoryKernel:
         )
         lines = [
             f"# 相关长期记忆（仅供背景参考{self._identity_note()}）",
-            "以下均为过去某时的群聊记录：" + time_phrase
+            "以下均为过去某时的群聊记录："
+            + time_phrase
             + "与当前消息的发言者无关，不要把记忆中他人的言行当成眼前正在发生的事。",
             "提及旧事时请概括转述、带时效感（如“之前”“8月那会儿”），"
             "不要提及“记忆/检索”等来源，也不要逐字复述。",
@@ -2185,9 +2244,7 @@ class LocalMemoryKernel:
             line = f"- {content}（{label}）" if label else f"- {content}"
             cost = len(line)
             if appended > 0 and used + cost > budget:
-                logger.info(
-                    "token 预算截断: 保留 %d 条（预算 %d）", appended, budget
-                )
+                logger.info("token 预算截断: 保留 %d 条（预算 %d）", appended, budget)
                 truncated = True
                 break
             lines.append(line)
@@ -2199,11 +2256,16 @@ class LocalMemoryKernel:
         if previews:
             logger.debug(
                 "recall 注入 session=%s: %d 条 | %s",
-                session_id, len(previews), " ; ".join(previews),
+                session_id,
+                len(previews),
+                " ; ".join(previews),
             )
         self._log_inject(
-            session_id=session_id, query=query, top_k=top_k,
-            blacklist_dropped=blacklist_dropped, injected=injected,
+            session_id=session_id,
+            query=query,
+            top_k=top_k,
+            blacklist_dropped=blacklist_dropped,
+            injected=injected,
             truncated=truncated,
         )
         text = "\n".join(lines)
@@ -2245,21 +2307,20 @@ class LocalMemoryKernel:
         # bot_uid_set semantics); composite key = form x current session
         # platform; gate = only rounds that AT/reference the bot fetch
         # bot-endpoint edges
-        bot_uids = self._bot_uid_forms_all(
-            hints.bot_user_id or (bot_id or self.bot_id)
-        )
+        bot_uids = self._bot_uid_forms_all(hints.bot_user_id or (bot_id or self.bot_id))
         session_platform = platform or ""
         bot_lookup = (
-            [f"{session_platform}:{u}" for u in bot_uids]
-            if hints.bot_addressed
-            else []
+            [f"{session_platform}:{u}" for u in bot_uids] if hints.bot_addressed else []
         )
         if not node_keys and not bot_lookup:
             return ""
-        edges = await self._guarded_call(
-            lambda: self.db.fetch_active_edges(node_keys, bot_lookup),
-            description="关系边检索",
-        ) or []
+        edges = (
+            await self._guarded_call(
+                lambda: self.db.fetch_active_edges(node_keys, bot_lookup),
+                description="关系边检索",
+            )
+            or []
+        )
         if not edges:
             return ""
         cfg = self.config
@@ -2292,10 +2353,13 @@ class LocalMemoryKernel:
                 uid = str(edge.get(f"{side}_uid") or "")
                 if uid:
                     owners.add((eplat, uid))
-        canonical_names = await self._guarded_call(
-            lambda: self.db.fetch_alias_names_by_owner(sorted(owners)),
-            description="关系边端点规范名解析",
-        ) or {}
+        canonical_names = (
+            await self._guarded_call(
+                lambda: self.db.fetch_alias_names_by_owner(sorted(owners)),
+                description="关系边端点规范名解析",
+            )
+            or {}
+        )
         for edge in selected:
             eplat = str(edge.get("platform") or "")
             for _side in ("subject", "object"):
@@ -2305,17 +2369,17 @@ class LocalMemoryKernel:
                 if _resolved:
                     edge[f"{_side}_name"] = _resolved
         lines = [RELATION_HEADER]
-        for edge in selected:
-            lines.append(
-                "- "
-                + relation_statement_line(
-                    edge,
-                    bot_uid=bot_uids,
-                    session_platform=session_platform,
-                    bot_nickname=self.bot_nickname,
-                    time_qualifier=self._edge_time_qualifier(edge.get("last_seen")),
-                )
+        lines.extend(
+            "- "
+            + relation_statement_line(
+                edge,
+                bot_uid=bot_uids,
+                session_platform=session_platform,
+                bot_nickname=self.bot_nickname,
+                time_qualifier=self._edge_time_qualifier(edge.get("last_seen")),
             )
+            for edge in selected
+        )
         section_text = "\n".join(lines)
         if self.persona_service is not None:
             neighbors = neighbor_profile_uids(
@@ -2339,10 +2403,8 @@ class LocalMemoryKernel:
                     for plat, uid, name in neighbors
                 ]
                 try:
-                    profile_block = (
-                        await self.persona_service.build_multi_profile_text(
-                            candidates=candidates, session_id=session_id
-                        )
+                    profile_block = await self.persona_service.build_multi_profile_text(
+                        candidates=candidates, session_id=session_id
                     )
                 except Exception:
                     logger.warning("关系边邻居画像拼装失败（跳过画像）", exc_info=True)
@@ -2353,11 +2415,11 @@ class LocalMemoryKernel:
             "图谱命中 session=%s: %s",
             session_id,
             " ".join(
-                "%s:%s->%s(%s)"
-                % (
+                "{}:{}->{}({})".format(
                     e.get("_scenario"),
                     e.get("relation_label"),
-                    e.get("subject_uid") if e.get("_scenario") == "C"
+                    e.get("subject_uid")
+                    if e.get("_scenario") == "C"
                     else e.get("_anchor"),
                     "bot" if e.get("_scenario") == "C" else "node",
                 )
@@ -2366,7 +2428,7 @@ class LocalMemoryKernel:
         )
         return section_text
 
-    def _edge_time_qualifier(self, ts: Optional[datetime]) -> str:
+    def _edge_time_qualifier(self, ts: datetime | None) -> str:
         """Edge time qualifier: "as of {month}/{day}" (last_seen in local
         timezone).
 
@@ -2460,9 +2522,7 @@ class LocalMemoryKernel:
         have no session-isolation requirement anyway).
         """
         if not (
-            self.config.recall_expansion_enabled
-            and scope == "session"
-            and session_id
+            self.config.recall_expansion_enabled and scope == "session" and session_id
         ):
             return [], []
         rows = await self._guarded_call(
@@ -2485,7 +2545,7 @@ class LocalMemoryKernel:
         keys: list[str] = []
         uids: list[str] = []
         for r in rows:
-            for key in (r.get("participants") or []):
+            for key in r.get("participants") or []:
                 k = key.strip() if isinstance(key, str) else ""
                 if not k or k in keys:
                     continue
@@ -2626,9 +2686,7 @@ class LocalMemoryKernel:
         """
         if not session_id:
             return
-        key = self._cross_session_memo_key(
-            session_id, turn_id, platform, session_type
-        )
+        key = self._cross_session_memo_key(session_id, turn_id, platform, session_type)
         if not document_ids:
             self._cross_session_memo.pop(key, None)
             return
@@ -2650,9 +2708,7 @@ class LocalMemoryKernel:
         """Cross-session memo ids within TTL (None when absent/expired)."""
         if not session_id:
             return None
-        key = self._cross_session_memo_key(
-            session_id, turn_id, platform, session_type
-        )
+        key = self._cross_session_memo_key(session_id, turn_id, platform, session_type)
         entry = self._cross_session_memo.get(key)
         if not entry:
             return None
@@ -2716,7 +2772,7 @@ class LocalMemoryKernel:
                 between a DM with a user and a group chat).
 
         Returns:
-            Dict rows (document_id / session_id / content / occurred_at).
+            Dict rows (document_id / session_id / platform / group_id / content / occurred_at).
         """
         rows = await self._guarded_call(
             lambda: self.db.fetch_recent_cross_session_summaries(
@@ -2834,12 +2890,12 @@ class LocalMemoryKernel:
         # commit_rollout_memo).
         self._rollout_pending[session_id] = (injected_ids, time.monotonic())
         if len(self._rollout_pending) > self._ROLLOUT_MEMO_MAX_SESSIONS:
-            self._rollout_pending = self._prune_rollout_memo(
-                self._rollout_pending
-            )
+            self._rollout_pending = self._prune_rollout_memo(self._rollout_pending)
         logger.debug(
             "滚动补回: session=%s | 注入 %d 批（跳过窗口内 %d 批）",
-            session_id, len(injected_ids), skip_batches,
+            session_id,
+            len(injected_ids),
+            skip_batches,
         )
         return "\n".join(lines)
 
@@ -2898,9 +2954,7 @@ class LocalMemoryKernel:
         preventing the bot's actions in memory from being taken as another
         member's.
         """
-        return (
-            f"；文中“{self.bot_nickname}”即你自己" if self.bot_nickname else ""
-        )
+        return f"；文中“{self.bot_nickname}”即你自己" if self.bot_nickname else ""
 
     def reset_local_tz_cache(self) -> None:
         """Invalidate the cached local timezone (maintenance-page save path).
@@ -3070,15 +3124,17 @@ class LocalMemoryKernel:
         """Write an inject event (a no-op when logging is not enabled)."""
         if self._recall_log is None:
             return
-        self._recall_log.write({
-            "event": "inject",
-            "session_id": session_id,
-            "query": query,
-            "top_k": top_k,
-            "blacklist_dropped": blacklist_dropped,
-            "injected": injected,
-            "budget_truncated": truncated,
-        })
+        self._recall_log.write(
+            {
+                "event": "inject",
+                "session_id": session_id,
+                "query": query,
+                "top_k": top_k,
+                "blacklist_dropped": blacklist_dropped,
+                "injected": injected,
+                "budget_truncated": truncated,
+            }
+        )
 
     @staticmethod
     def _truncate_per_user_quota(
@@ -3106,24 +3162,22 @@ class LocalMemoryKernel:
         bucket sharing / candidate pool saturation /
         scope semantics tightening).
         """
-        quota = {u: top_k for u in uids}
+        quota = dict.fromkeys(uids, top_k)
         shared_left = top_k
         kept: list[dict] = []
         for row in rows:
             participants = row.get("participants") or []
             matched = [
-                u for u in uids
-                if (row.get("user_id") or "") == u
-                or f"{platform}:{u}" in participants
+                u
+                for u in uids
+                if (row.get("user_id") or "") == u or f"{platform}:{u}" in participants
             ]
             if matched:
                 # Attributable row: take the first owner that still has
                 # quota; when every quota is full, drop it (it does not
                 # take a shared slot -- shared slots are for unattributable
                 # rows, not an overflow area)
-                owner = next(
-                    (u for u in matched if quota.get(u, 0) > 0), None
-                )
+                owner = next((u for u in matched if quota.get(u, 0) > 0), None)
                 if owner is not None:
                     quota[owner] -= 1
                     kept.append(row)
@@ -3159,7 +3213,9 @@ class LocalMemoryKernel:
             self._embed_cooldown_warned = False
             logger.warning(
                 "recall 查询向量化连续超时（%d 次），本轮跳过召回；冷却 %.0fs session=%s",
-                _TIMEOUT_STREAK_TRIP, window, session_id,
+                _TIMEOUT_STREAK_TRIP,
+                window,
+                session_id,
             )
             return
 
@@ -3167,7 +3223,8 @@ class LocalMemoryKernel:
         if not is_upstream_unreachable(exc):
             logger.warning(
                 "recall 查询向量化异常（非网络错误，本轮跳过，不冷却）session=%s",
-                session_id, exc_info=True,
+                session_id,
+                exc_info=True,
             )
             return
 
@@ -3176,14 +3233,17 @@ class LocalMemoryKernel:
         if window <= 0:
             logger.warning(
                 "recall 查询向量化上游不可达（%s），本轮跳过召回（网络保护已关闭）session=%s",
-                type(exc).__name__, session_id,
+                type(exc).__name__,
+                session_id,
             )
             return
         self._embed_down_until = max(self._embed_down_until, time.monotonic() + window)
         self._embed_cooldown_warned = False
         logger.warning(
             "recall 查询向量化上游不可达（%s），本轮跳过召回；冷却 %.0fs session=%s",
-            type(exc).__name__, window, session_id,
+            type(exc).__name__,
+            window,
+            session_id,
         )
 
     def clear_disabled_network_cooldown(self) -> None:
@@ -3223,9 +3283,7 @@ class LocalMemoryKernel:
             raise RuntimeError("rerank 客户端未配置")
         if use_sigmoid is None:
             use_sigmoid = self.config.rerank_sigmoid_enabled
-        ranked = await self.rerank_client.rerank(
-            query, documents, top_k=len(documents)
-        )
+        ranked = await self.rerank_client.rerank(query, documents, top_k=len(documents))
         if not ranked:
             raise _EmptyRerankResult("rerank 返回空结果")
         n_docs = len(documents)
@@ -3344,12 +3402,16 @@ class LocalMemoryKernel:
             result = await operation()
         except Exception:
             await self.circuit_breaker.record_failure()
-            logger.warning("记忆库读取失败（fail-open 返回空）: %s", description, exc_info=True)
+            logger.warning(
+                "记忆库读取失败（fail-open 返回空）: %s", description, exc_info=True
+            )
             return None
         await self.circuit_breaker.record_success()
         return result
 
-    async def _guarded(self, operation: Callable[[], Awaitable[None]], description: str) -> bool:
+    async def _guarded(
+        self, operation: Callable[[], Awaitable[None]], description: str
+    ) -> bool:
         """Circuit-guarded DB operation execution (fail-open: any failure logs and
         skips, never raises).
 
@@ -3369,7 +3431,9 @@ class LocalMemoryKernel:
             await operation()
         except Exception:
             await self.circuit_breaker.record_failure()
-            logger.warning("记忆库操作失败（fail-open 跳过）: %s", description, exc_info=True)
+            logger.warning(
+                "记忆库操作失败（fail-open 跳过）: %s", description, exc_info=True
+            )
             return False
         await self.circuit_breaker.record_success()
         return True
@@ -3379,7 +3443,7 @@ class LocalMemoryKernel:
         kind: str,
         platform: str,
         user_id: str,
-        participant_user_ids: Optional[list[tuple[str, str]]],
+        participant_user_ids: list[tuple[str, str]] | None,
     ) -> list[str]:
         """Build the participants composite-key list ("platform:uid", deduped and
         order-preserving).
@@ -3468,7 +3532,7 @@ class LocalMemoryKernel:
         *,
         scope_session_id: str = "",
         scope_user_id: str = "",
-    ) -> Optional[bool]:
+    ) -> bool | None:
         """Delete a summary memory by idempotent key (the kernel entry of the
         memory_remove maintenance tool).
 

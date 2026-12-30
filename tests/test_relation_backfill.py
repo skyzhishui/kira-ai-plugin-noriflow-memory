@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import sys
 import types
 from datetime import datetime
@@ -68,7 +67,8 @@ class _FakeDB:
 
     async def count_confirmed_relation_sources(self, after_id=0, exclude_user_id=""):
         return sum(
-            1 for c in self.clusters
+            1
+            for c in self.clusters
             if int(c["id"]) > after_id and c["user_id"] != exclude_user_id
         )
 
@@ -132,8 +132,12 @@ def _relation(cid, subject, obj, label="姐姐", statement=None, extra=None):
 
 def _backfill_of(db, router, batch_size=40):
     return RelationBackfill(
-        llm_call=router, db=db, config=_cfg(3),
-        bot_user_id="999", bot_nickname="诺里", batch_size=batch_size,
+        llm_call=router,
+        db=db,
+        config=_cfg(3),
+        bot_user_id="999",
+        bot_nickname="诺里",
+        batch_size=batch_size,
     )
 
 
@@ -156,7 +160,8 @@ async def t_directory():
     assert d["小李"].uid == "3"
     d2 = build_directory(
         [("qq", "1", "小李"), ("qq", "1", "小李"), ("qq", "1", "李哥")],
-        bot_user_id="999", bot_nickname="诺里",
+        bot_user_id="999",
+        bot_nickname="诺里",
     )
     assert d2["小李"].uid == "1" and d2["李哥"].uid == "1"
     assert d2["诺里"].uid == "999" and d2["诺里"].platform == ""
@@ -165,7 +170,9 @@ async def t_directory():
 
 
 async def t_happy_path():
-    db = _FakeDB([_cluster(101, "100", "小张说他的姐姐是小李")], [("qq", "200", "小李")])
+    db = _FakeDB(
+        [_cluster(101, "100", "小张说他的姐姐是小李")], [("qq", "200", "小李")]
+    )
     router = _FakeRouter([json.dumps({"relations": [_relation(101, "100", "200")]})])
     progress = []
     summary = await _backfill_of(db, router).run(progress=progress.append)
@@ -195,10 +202,23 @@ async def t_bot_edge_and_owner_skipped():
         [_cluster(1, "999", "诺里自己的陈述"), _cluster(2, "100", "我姐姐就是诺里")],
         [("qq", "200", "小李")],
     )
-    router = _FakeRouter([json.dumps({"relations": [_relation(
-        2, "100", "999", statement="我姐姐就是诺里",
-        extra={"object_display_name": "诺里"},
-    )]})])
+    router = _FakeRouter(
+        [
+            json.dumps(
+                {
+                    "relations": [
+                        _relation(
+                            2,
+                            "100",
+                            "999",
+                            statement="我姐姐就是诺里",
+                            extra={"object_display_name": "诺里"},
+                        )
+                    ]
+                }
+            )
+        ]
+    )
     summary = await _backfill_of(db, router).run()
     assert summary["clusters_total"] == 1, "bot 名下簇不作源"
     [row] = db.edge_rows
@@ -210,14 +230,24 @@ async def t_bot_edge_and_owner_skipped():
 async def t_validation_chain():
     stmt = "小张说他的表姐是小李"
     db = _FakeDB([_cluster(101, "100", stmt)], [("qq", "200", "小李")])
-    router = _FakeRouter([json.dumps({"relations": [
-        _relation(999, "100", "200", label="表姐", statement=stmt),
-        _relation(101, "777", "200", label="表姐", statement=stmt),
-        _relation(101, "100", "888", label="表姐", statement=stmt),
-        _relation(101, "100", "200", label="姐姐", statement=stmt),
-        _relation(101, "100", "200", label="一个超长的关系词", statement=stmt),
-        _relation(101, "100", "200", label="表姐", statement=stmt),
-    ]})])
+    router = _FakeRouter(
+        [
+            json.dumps(
+                {
+                    "relations": [
+                        _relation(999, "100", "200", label="表姐", statement=stmt),
+                        _relation(101, "777", "200", label="表姐", statement=stmt),
+                        _relation(101, "100", "888", label="表姐", statement=stmt),
+                        _relation(101, "100", "200", label="姐姐", statement=stmt),
+                        _relation(
+                            101, "100", "200", label="一个超长的关系词", statement=stmt
+                        ),
+                        _relation(101, "100", "200", label="表姐", statement=stmt),
+                    ]
+                }
+            )
+        ]
+    )
     summary = await _backfill_of(db, router).run()
     assert summary["relations_written"] == 1, summary
     assert summary["relations_discarded"] == 5
@@ -226,8 +256,10 @@ async def t_validation_chain():
 
 
 async def t_platform_mismatch():
-    db = _FakeDB([_cluster(101, "100", "小张说他的姐姐是小李", platform="web")],
-                 [("qq", "200", "小李")])
+    db = _FakeDB(
+        [_cluster(101, "100", "小张说他的姐姐是小李", platform="web")],
+        [("qq", "200", "小李")],
+    )
     router = _FakeRouter([json.dumps({"relations": [_relation(101, "100", "200")]})])
     summary = await _backfill_of(db, router).run()
     assert summary["relations_written"] == 0 and summary["relations_discarded"] == 1
@@ -235,11 +267,21 @@ async def t_platform_mismatch():
 
 
 async def t_dup_struct_key():
-    db = _FakeDB([_cluster(101, "100", "小张说他的姐姐是小李")], [("qq", "200", "小李")])
-    router = _FakeRouter([json.dumps({"relations": [
-        _relation(101, "100", "200"),
-        _relation(101, "100", "200", extra={"confidence": "medium"}),
-    ]})])
+    db = _FakeDB(
+        [_cluster(101, "100", "小张说他的姐姐是小李")], [("qq", "200", "小李")]
+    )
+    router = _FakeRouter(
+        [
+            json.dumps(
+                {
+                    "relations": [
+                        _relation(101, "100", "200"),
+                        _relation(101, "100", "200", extra={"confidence": "medium"}),
+                    ]
+                }
+            )
+        ]
+    )
     summary = await _backfill_of(db, router).run()
     assert summary["relations_written"] == 1 and summary["relations_discarded"] == 1
     _ok("同批重复结构键留首条")
@@ -247,15 +289,30 @@ async def t_dup_struct_key():
 
 async def t_batch_skip_and_fail():
     db = _FakeDB(
-        [_cluster(1, "100", "他喜欢打篮球"), _cluster(2, "300", "老王说他的室友是小李")],
+        [
+            _cluster(1, "100", "他喜欢打篮球"),
+            _cluster(2, "300", "老王说他的室友是小李"),
+        ],
         [("qq", "200", "小李")],
     )
-    router = _FakeRouter([
-        json.dumps({"relations": [_relation(
-            2, "300", "200", label="室友", statement="老王说他的室友是小李",
-            extra={"subject_display_name": "老王"},
-        )]}),
-    ])
+    router = _FakeRouter(
+        [
+            json.dumps(
+                {
+                    "relations": [
+                        _relation(
+                            2,
+                            "300",
+                            "200",
+                            label="室友",
+                            statement="老王说他的室友是小李",
+                            extra={"subject_display_name": "老王"},
+                        )
+                    ]
+                }
+            ),
+        ]
+    )
     summary = await _backfill_of(db, router, batch_size=1).run()
     assert summary["batches_total"] == 2
     assert summary["relations_written"] == 1
@@ -285,13 +342,25 @@ async def t_watermark_and_full():
         ],
         [("qq", "200", "小李")],
     )
-    router = _FakeRouter([
-        json.dumps({"relations": [_relation(1, "100", "200")]}),
-        json.dumps({"relations": [_relation(
-            2, "300", "200", label="室友", statement="老王说他的室友是小李",
-            extra={"subject_display_name": "老王"},
-        )]}),
-    ])
+    router = _FakeRouter(
+        [
+            json.dumps({"relations": [_relation(1, "100", "200")]}),
+            json.dumps(
+                {
+                    "relations": [
+                        _relation(
+                            2,
+                            "300",
+                            "200",
+                            label="室友",
+                            statement="老王说他的室友是小李",
+                            extra={"subject_display_name": "老王"},
+                        )
+                    ]
+                }
+            ),
+        ]
+    )
     bf = _backfill_of(db, router, batch_size=1)
     summary1 = await bf.run()
     assert summary1["relations_written"] == 2
@@ -304,10 +373,22 @@ async def t_watermark_and_full():
     assert len(router.calls) == 2, "水位后无新簇：空转不调 LLM"
     # New cluster 3 arrives: incremental processes only 3
     db.clusters.append(_cluster(3, "500", "小张说他的表姐是小李"))
-    router.responses.append(json.dumps({"relations": [_relation(
-        3, "500", "200", label="表姐", statement="小张说他的表姐是小李",
-        extra={"subject_display_name": "小张"},
-    )]}))
+    router.responses.append(
+        json.dumps(
+            {
+                "relations": [
+                    _relation(
+                        3,
+                        "500",
+                        "200",
+                        label="表姐",
+                        statement="小张说他的表姐是小李",
+                        extra={"subject_display_name": "小张"},
+                    )
+                ]
+            }
+        )
+    )
     summary3 = await bf.run()
     assert summary3["clusters_total"] == 1 and summary3["relations_written"] == 1
     # Paged streaming: the incremental window starts at watermark 2 (old
@@ -397,11 +478,19 @@ def _graph_pool(edge_rows, alias_rows):
 async def t_graph_assembly():
     edges = [
         {
-            "id": 1, "platform": "qq", "subject_uid": "100",
-            "object_uid": "999", "subject_name": "小张", "object_name": "",
-            "relation_label": "姐姐", "statement": "s", "status": "active",
-            "confidence": "high", "evidence_count": 3,
-            "last_seen": None, "occurred_at": None,
+            "id": 1,
+            "platform": "qq",
+            "subject_uid": "100",
+            "object_uid": "999",
+            "subject_name": "小张",
+            "object_name": "",
+            "relation_label": "姐姐",
+            "statement": "s",
+            "status": "active",
+            "confidence": "high",
+            "evidence_count": 3,
+            "last_seen": None,
+            "occurred_at": None,
         },
     ]
     d = await fetch_relation_graph(_graph_pool(edges, []), bot_user_id="999")
@@ -420,18 +509,34 @@ async def t_graph_canonical_names():
     """Read-side canonical names: latest alias > edge name (non-placeholder) > uid; edge-level endpoint names normalized in sync."""
     edges = [
         {
-            "id": 1, "platform": "qq", "subject_uid": "1",
-            "object_uid": "2", "subject_name": "未知", "object_name": "小李",
-            "relation_label": "姐姐", "statement": "s", "status": "active",
-            "confidence": "high", "evidence_count": 1,
-            "last_seen": None, "occurred_at": None,
+            "id": 1,
+            "platform": "qq",
+            "subject_uid": "1",
+            "object_uid": "2",
+            "subject_name": "未知",
+            "object_name": "小李",
+            "relation_label": "姐姐",
+            "statement": "s",
+            "status": "active",
+            "confidence": "high",
+            "evidence_count": 1,
+            "last_seen": None,
+            "occurred_at": None,
         },
         {
-            "id": 2, "platform": "qq", "subject_uid": "1",
-            "object_uid": "3", "subject_name": "旧名", "object_name": "用户3",
-            "relation_label": "姐姐", "statement": "s", "status": "active",
-            "confidence": "high", "evidence_count": 1,
-            "last_seen": None, "occurred_at": None,
+            "id": 2,
+            "platform": "qq",
+            "subject_uid": "1",
+            "object_uid": "3",
+            "subject_name": "旧名",
+            "object_name": "用户3",
+            "relation_label": "姐姐",
+            "statement": "s",
+            "status": "active",
+            "confidence": "high",
+            "evidence_count": 1,
+            "last_seen": None,
+            "occurred_at": None,
         },
     ]
     alias_rows = [
@@ -441,9 +546,9 @@ async def t_graph_canonical_names():
     ]
     d = await fetch_relation_graph(_graph_pool(edges, alias_rows), bot_user_id="")
     by_uid = {n["uid"]: n["name"] for n in d["nodes"]}
-    assert by_uid["1"] == "张三"      # alias beats the "unknown" placeholder
-    assert by_uid["2"] == "小李"      # non-placeholder edge name kept
-    assert by_uid["3"] == "3"        # both placeholders -> fall back to uid
+    assert by_uid["1"] == "张三"  # alias beats the "unknown" placeholder
+    assert by_uid["2"] == "小李"  # non-placeholder edge name kept
+    assert by_uid["3"] == "3"  # both placeholders -> fall back to uid
     assert d["edges"][1]["object_name"] == "3"
     _ok("fetch_relation_graph 规范名解析（别名>边名>uid，占位名出局）")
 
@@ -463,10 +568,21 @@ async def t_backfill_placeholder_names():
         [_cluster(101, "100", "小张说他的姐姐是小李")],
         [("qq", "100", "小张"), ("qq", "200", "小李")],
     )
-    router = _Router({"relations": [_relation(
-        101, "100", "200",
-        extra={"subject_display_name": "未知", "object_display_name": "未知用户"},
-    )]})
+    router = _Router(
+        {
+            "relations": [
+                _relation(
+                    101,
+                    "100",
+                    "200",
+                    extra={
+                        "subject_display_name": "未知",
+                        "object_display_name": "未知用户",
+                    },
+                )
+            ]
+        }
+    )
     bf = _backfill_of(db, router)
     summary = await bf.run()
     assert summary["relations_written"] == 1
@@ -479,9 +595,18 @@ async def t_backfill_placeholder_names():
         [_cluster(101, "100", "小张说他的姐姐是小李")],
         [("qq", "200", "小李")],
     )
-    router2 = _Router({"relations": [_relation(
-        101, "100", "200", extra={"subject_display_name": "未知"},
-    )]})
+    router2 = _Router(
+        {
+            "relations": [
+                _relation(
+                    101,
+                    "100",
+                    "200",
+                    extra={"subject_display_name": "未知"},
+                )
+            ]
+        }
+    )
     await _backfill_of(db2, router2).run()
     assert db2.edge_rows[0]["subject_name"] == ""
     assert db2.edge_rows[0]["object_name"] == "小李"
@@ -491,9 +616,9 @@ async def t_backfill_placeholder_names():
         [_cluster(101, "100", "小张说他的姐姐是小李")],
         [("qq", "200", "小李")],
     )
-    await _backfill_of(db3, _Router(
-        {"relations": [_relation(101, "100", "200")]}
-    )).run()
+    await _backfill_of(
+        db3, _Router({"relations": [_relation(101, "100", "200")]})
+    ).run()
     assert db3.edge_rows[0]["subject_name"] == "小张"
     assert db3.edge_rows[0]["object_name"] == "小李"
     _ok("回填占位名守卫（目录顶替/未命中留空/真名透传）")
@@ -501,10 +626,18 @@ async def t_backfill_placeholder_names():
 
 async def main() -> int:
     for case in (
-        t_directory, t_happy_path, t_bot_edge_and_owner_skipped,
-        t_validation_chain, t_platform_mismatch, t_dup_struct_key,
-        t_batch_skip_and_fail, t_watermark_and_full, t_controller,
-        t_graph_assembly, t_graph_canonical_names, t_backfill_placeholder_names,
+        t_directory,
+        t_happy_path,
+        t_bot_edge_and_owner_skipped,
+        t_validation_chain,
+        t_platform_mismatch,
+        t_dup_struct_key,
+        t_batch_skip_and_fail,
+        t_watermark_and_full,
+        t_controller,
+        t_graph_assembly,
+        t_graph_canonical_names,
+        t_backfill_placeholder_names,
     ):
         await case()
     print(f"ALL PASS ({PASS} cases)")

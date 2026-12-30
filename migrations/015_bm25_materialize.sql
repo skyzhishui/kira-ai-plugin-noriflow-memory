@@ -25,7 +25,21 @@
 ALTER TABLE memory_chat_summary
     ADD COLUMN IF NOT EXISTS tsv tsvector
     GENERATED ALWAYS AS (to_tsvector('simple', search_text)) STORED;
-DROP INDEX IF EXISTS idx_mcs_fts;
+-- Only retire an index owned by the expected table in its own schema.
+DO $migration$
+DECLARE
+    target_schema text;
+BEGIN
+    SELECT n.nspname INTO target_schema
+    FROM pg_catalog.pg_index i
+    JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE i.indrelid = 'memory_chat_summary'::regclass AND c.relname = 'idx_mcs_fts';
+    IF target_schema IS NOT NULL THEN
+        EXECUTE format('DROP INDEX %I.%I', target_schema, 'idx_mcs_fts');
+    END IF;
+END
+$migration$;
 CREATE INDEX IF NOT EXISTS idx_mcs_tsv
     ON memory_chat_summary USING GIN (tsv);
 ANALYZE memory_chat_summary;

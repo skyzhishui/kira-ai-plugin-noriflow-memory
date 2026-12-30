@@ -25,15 +25,15 @@ Design (essential difference from hindsight):
 
 from __future__ import annotations
 
-from core.logging_manager import get_logger
-
-from datetime import datetime, timezone
 import time
-from typing import Optional
+from datetime import datetime, timezone
+
+from core.logging_manager import get_logger
 
 from .config import LocalMemoryConfig
 from .contracts import PersonaCandidate, PersonProfile
 from .db import MemoryDatabase
+from .envelope import sanitize_envelope_field
 from .time_labels import memory_time_label, resolve_local_tz
 
 logger = get_logger("noriflow_memory.persona", "cyan")
@@ -46,7 +46,9 @@ SLOW_CALL_THRESHOLD_MS = 500.0
 # consumer-side cross-plugin contract).
 INJECTION_HEADER = "# 用户画像-背景信息"
 INJECTION_DISCLAIMER = "以下记录属于内部推理素材，回复时请概括转述，不要逐字照读。"
-INJECTION_FOOTER = "把它当作理解对方的一份额外参考即可；一旦与当前对话冲突，以当前对话为准。"
+INJECTION_FOOTER = (
+    "把它当作理解对方的一份额外参考即可；一旦与当前对话冲突，以当前对话为准。"
+)
 
 # Fixed section order: (category, section title, PersonProfile field).
 # Field names are the upstream persona module's runtime serialization
@@ -79,6 +81,16 @@ _TIME_LABELED_CATEGORIES = {"recent"}
 # entries yet" placeholder), at most the latest 5
 _ALIAS_SECTION_TITLE = "其他名称"
 _ALIAS_NAMES_LIMIT = 5
+
+
+def _profile_heading(display_name: str, user_id: str) -> str:
+    """Label a merged profile with the account that triggered this lookup."""
+
+    def clean(value: str) -> str:
+        field = " ".join(sanitize_envelope_field(value).splitlines())
+        return field.replace("[", "【").replace("]", "】").replace("|", "｜")
+
+    return f"[{clean(display_name)}|user_id:{clean(user_id)}]："
 
 
 class LocalPersonaService:
@@ -140,7 +152,7 @@ class LocalPersonaService:
         user_id: str,
         display_name: str,
         nickname: str = "",
-    ) -> Optional[str]:
+    ) -> str | None:
         """The local backend has no persona entity to create: the table is the persona, returns None (base-class semantics adaptation).
 
         Args:
@@ -179,7 +191,7 @@ class LocalPersonaService:
 
     async def get_profile(
         self, user_id: str, session_id: str = "", platform: str = ""
-    ) -> Optional[PersonProfile]:
+    ) -> PersonProfile | None:
         """Fetch the user persona (assembled from table content, then parsed into PersonProfile).
 
         Args:
@@ -261,12 +273,14 @@ class LocalPersonaService:
             return ""
         logger.debug(
             "画像注入 session=%s: 1 人 [%s+%s]",
-            session_id, user_id, platform,
+            session_id,
+            user_id,
+            platform,
         )
         return (
             f"{INJECTION_HEADER}\n"
             f"{INJECTION_DISCLAIMER}\n\n"
-            f"{display_name}：\n{markdown}\n\n"
+            f"{_profile_heading(display_name, user_id)}\n{markdown}\n\n"
             f"{INJECTION_FOOTER}"
         )
 
@@ -277,9 +291,7 @@ class LocalPersonaService:
     ) -> str:
         started = time.perf_counter()
         try:
-            return await self._build_multi_profile_text_impl(
-                candidates, session_id
-            )
+            return await self._build_multi_profile_text_impl(candidates, session_id)
         finally:
             elapsed_ms = (time.perf_counter() - started) * 1000
             logger.debug(
@@ -304,8 +316,8 @@ class LocalPersonaService:
     ) -> str:
         """Build multi-participant persona injection text for group chat.
 
-        Assembles "{display_name}:\n{profile}" blocks per candidate and
-        merges them; (platform, user_id) dedup prevents repeated injection;
+        Each heading identifies the candidate's current channel account.
+        Linked accounts share one profile to prevent repeated injection;
         the candidate count cap is controlled by the caller (MemoryStage's
         max_persona_profiles). Returns an empty string when no block is valid.
 
@@ -328,8 +340,10 @@ class LocalPersonaService:
             # qq/web linked pair both appear in candidates, only one copy
             # injects
             keys = self._linked_keys(candidate.platform, candidate.user_id)
-            identity_key = tuple(keys) if keys is not None else (
-                (candidate.platform, candidate.user_id),
+            identity_key = (
+                tuple(keys)
+                if keys is not None
+                else ((candidate.platform, candidate.user_id),)
             )
             if identity_key in seen:
                 continue
@@ -345,16 +359,17 @@ class LocalPersonaService:
             markdown = self._filter_blacklist(markdown)
             if not markdown:
                 continue
-            blocks.append(f"{display_name}：\n{markdown}")
-            injected_names.append(
-                f"[{candidate.user_id}+{display_name}]"
-            )
+            heading = _profile_heading(display_name, candidate.user_id)
+            blocks.append(f"{heading}\n{markdown}")
+            injected_names.append(f"[{candidate.user_id}+{display_name}]")
 
         if not blocks:
             return ""
         logger.debug(
             "画像注入 session=%s: %d 人 %s",
-            session_id, len(injected_names), "".join(injected_names),
+            session_id,
+            len(injected_names),
+            "".join(injected_names),
         )
         return (
             f"{INJECTION_HEADER}\n"
@@ -445,9 +460,9 @@ class LocalPersonaService:
         for category, title, _ in _SECTION_ORDER:
             items = sections.get(category, [])
             if category in _TIME_LABELED_CATEGORIES:
-                lines = [f"- {s}{l}" if (l := _label(ts)) else f"- {s}"
-                    for s, ts in items
-                ] or [f"- {_EMPTY_ITEM}"]
+                lines = [f"- {s}{_label(ts)}" for s, ts in items] or [
+                    f"- {_EMPTY_ITEM}"
+                ]
             else:
                 lines = [f"- {s}" for s, _ in items] or [f"- {_EMPTY_ITEM}"]
             parts.append(f"## {title}\n" + "\n".join(lines))
@@ -456,9 +471,9 @@ class LocalPersonaService:
                     f"## {_ALIAS_SECTION_TITLE}\n"
                     + f"- {'、'.join(alias_names[:_ALIAS_NAMES_LIMIT])}"
                 )
-        uncertain_lines = [
-            f"- {s}{l}" if (l := _label(ts)) else f"- {s}" for s, ts in uncertain
-        ] or [f"- {_EMPTY_ITEM}"]
+        uncertain_lines = [f"- {s}{_label(ts)}" for s, ts in uncertain] or [
+            f"- {_EMPTY_ITEM}"
+        ]
         parts.append(f"## {_UNCERTAIN_TITLE}\n" + "\n".join(uncertain_lines))
         return "\n\n".join(parts)
 
@@ -484,13 +499,13 @@ class LocalPersonaService:
         if not blacklist:
             return markdown
         lines = markdown.splitlines()
-        filtered = [
-            line for line in lines if not any(kw in line for kw in blacklist)
-        ]
+        filtered = [line for line in lines if not any(kw in line for kw in blacklist)]
         if len(filtered) < len(lines):
             logger.info(
                 "画像话题黑名单过滤: %d -> %d 行（黑名单: %s）",
-                len(lines), len(filtered), blacklist,
+                len(lines),
+                len(filtered),
+                blacklist,
             )
         # All effective items filtered out (only section titles and "no
         # entries yet" placeholders remain) counts as no content — return
@@ -522,7 +537,7 @@ class LocalPersonaService:
         section_map = {title: field for _, title, field in _SECTION_ORDER}
         section_map[_UNCERTAIN_TITLE] = "unverified_notes"
 
-        current_section: Optional[str] = None
+        current_section: str | None = None
         for line in markdown.splitlines():
             stripped = line.strip()
             if stripped.startswith("## "):

@@ -16,9 +16,12 @@ import json
 import sys
 import tempfile
 import time
+
 try:
     import tomllib  # noqa: F401  # placeholder kept for parity with the upstream nori tests (this side stores config as json)
-except ModuleNotFoundError:  # Python 3.10 has no stdlib tomllib; tomli ships via requirements.txt
+except (
+    ModuleNotFoundError
+):  # Python 3.10 has no stdlib tomllib; tomli ships via requirements.txt
     import tomli as tomllib  # noqa: F401
 import unittest
 from pathlib import Path
@@ -35,11 +38,10 @@ _pkg = types.ModuleType("noriflow_memory_pkg")
 _pkg.__path__ = [str(PLUGIN_DIR)]
 sys.modules.setdefault("noriflow_memory_pkg", _pkg)
 
-from noriflow_memory_pkg import config_web  # noqa: E402
 from noriflow_memory_pkg.config import LocalMemoryConfig  # noqa: E402
 from noriflow_memory_pkg.config_web import (  # noqa: E402
-    SaveBlocked,
     _MASK,
+    SaveBlocked,
     _field_type,
     _literal_options,
     build_payload,
@@ -49,6 +51,11 @@ from noriflow_memory_pkg.config_web import (  # noqa: E402
     prepare_save,
     unmask_values,
 )
+
+
+def _legacy_optional(annotation):
+    """Exercise the legacy typing.Union branch separately from PEP 604."""
+    return Optional[annotation]  # noqa: UP045
 
 
 class TestFieldType(unittest.TestCase):
@@ -63,22 +70,22 @@ class TestFieldType(unittest.TestCase):
     def test_optional_scalars_unwrap_to_inner_type(self):
         # Regression: Optional[float] used to fall through to the "list"
         # fallback (multi-line textarea -> empty value submitted as [], 422)
-        self.assertEqual(_field_type(Optional[float]), "float")
-        self.assertEqual(_field_type(Optional[str]), "str")
-        self.assertEqual(_field_type(Optional[int]), "int")
-        self.assertEqual(_field_type(Optional[bool]), "bool")
+        self.assertEqual(_field_type(_legacy_optional(float)), "float")
+        self.assertEqual(_field_type(_legacy_optional(str)), "str")
+        self.assertEqual(_field_type(_legacy_optional(int)), "int")
+        self.assertEqual(_field_type(_legacy_optional(bool)), "bool")
 
     def test_pep604_optional_spelling(self):
         self.assertEqual(_field_type(float | None), "float")
         self.assertEqual(_field_type(None | str), "str")
 
     def test_nested_optional(self):
-        self.assertEqual(_field_type(Optional[Optional[float]]), "float")
+        self.assertEqual(_field_type(_legacy_optional(float | None)), "float")
         self.assertEqual(_field_type(float | None | None), "float")
 
     def test_optional_list_stays_list(self):
         # A list field that may be None is still rendered as a list control
-        self.assertEqual(_field_type(Optional[list[str]]), "list")
+        self.assertEqual(_field_type(_legacy_optional(list[str])), "list")
         self.assertEqual(_field_type(list[str] | None), "list")
         self.assertEqual(_field_type(list[str]), "list")
 
@@ -87,11 +94,11 @@ class TestFieldType(unittest.TestCase):
         self.assertEqual(_field_type(ann), "str")
         self.assertEqual(_literal_options(ann), ["relative", "absolute", "both"])
         # Optional[Literal[...]] unwraps too; None is not offered as an option
-        opt = Optional[Literal["a", "b"]]
+        opt = _legacy_optional(Literal["a", "b"])
         self.assertEqual(_field_type(opt), "str")
         self.assertEqual(_literal_options(opt), ["a", "b"])
         self.assertIsNone(_literal_options(str))
-        self.assertIsNone(_literal_options(Optional[float]))
+        self.assertIsNone(_literal_options(_legacy_optional(float)))
 
     def test_non_optional_union_keeps_fallback(self):
         # No single control type can serve a multi-type union: keeps the
@@ -108,8 +115,12 @@ class TestSchema(unittest.TestCase):
         self.assertTrue(s["pool_max"]["restart"])
         self.assertTrue(s["alias_stopwords"]["restart"])
         self.assertFalse(s["recall_top_k"]["restart"])
-        self.assertFalse(s["backfill_interval_seconds"]["restart"])  # read at runtime (hot-reload batch)
-        self.assertFalse(s["failure_threshold"]["restart"])  # circuit breaker reads it at runtime
+        self.assertFalse(
+            s["backfill_interval_seconds"]["restart"]
+        )  # read at runtime (hot-reload batch)
+        self.assertFalse(
+            s["failure_threshold"]["restart"]
+        )  # circuit breaker reads it at runtime
         self.assertFalse(s["tool_scope_locked"]["restart"])
         # sensitive: dsn matches; non-sensitive keys are unaffected
         self.assertTrue(s["dsn"]["sensitive"])
@@ -123,7 +134,9 @@ class TestSchema(unittest.TestCase):
         # as [] and pydantic would 422 on every save
         self.assertEqual(s["naming_promote_threshold"]["type"], "float")
         self.assertIsNone(s["naming_promote_threshold"]["default"])
-        self.assertGreater(s["naming_promote_threshold"]["min"], 0.0)  # gt=0 -> exclusive bound nudged inside
+        self.assertGreater(
+            s["naming_promote_threshold"]["min"], 0.0
+        )  # gt=0 -> exclusive bound nudged inside
         # default_factory field (topic_blacklist): its default is
         # JSON-serializable and is not a sentinel
         json.dumps(s["topic_blacklist"]["default"])
@@ -154,7 +167,9 @@ class TestPayload(unittest.TestCase):
         d = build_payload({"dsn": "postgres://u:p@h/db", "pool_max": 8})
         self.assertEqual(d["values"]["dsn"], _MASK)
         self.assertEqual(d["values"]["pool_max"], 8)
-        self.assertEqual(d["values"]["recall_top_k"], 5)  # missing key filled with the default
+        self.assertEqual(
+            d["values"]["recall_top_k"], 5
+        )  # missing key filled with the default
         self.assertEqual(d["groups"][0]["key"], "conn")
 
 
@@ -193,7 +208,9 @@ class TestPrepareSave(unittest.TestCase):
         payload = build_payload({})
         r = prepare_save(dict(payload["values"]), {})
         self.assertEqual(r["changed"], {})
-        self.assertEqual(r["validated"].naming_promote_threshold, 3.0)  # derived from score_start_high
+        self.assertEqual(
+            r["validated"].naming_promote_threshold, 3.0
+        )  # derived from score_start_high
         # an explicit value is accepted as-is
         r2 = prepare_save({"naming_promote_threshold": 4.5}, self.HOST)
         self.assertEqual(r2["changed"], {"naming_promote_threshold": 4.5})
@@ -288,14 +305,22 @@ class TestPersistHostConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             cfg_dir = Path(td)
             (cfg_dir / "kira-ai-plugin-noriflow-memory.json").write_text(
-                json.dumps({"dsn": "postgres://old", "enabled": True}, ensure_ascii=False),
+                json.dumps(
+                    {"dsn": "postgres://old", "enabled": True}, ensure_ascii=False
+                ),
                 encoding="utf-8",
             )
             current = {"dsn": "postgres://old", "enabled": True, "recall_top_k": 5}
-            persist_host_config(cfg_dir, "kira-ai-plugin-noriflow-memory",
-                                {"dsn": "postgres://new", "recall_top_k": 7}, current)
+            persist_host_config(
+                cfg_dir,
+                "kira-ai-plugin-noriflow-memory",
+                {"dsn": "postgres://new", "recall_top_k": 7},
+                current,
+            )
             on_disk = json.loads(
-                (cfg_dir / "kira-ai-plugin-noriflow-memory.json").read_text(encoding="utf-8")
+                (cfg_dir / "kira-ai-plugin-noriflow-memory.json").read_text(
+                    encoding="utf-8"
+                )
             )
             self.assertEqual(on_disk["dsn"], "postgres://new")
             self.assertEqual(on_disk["recall_top_k"], 7)
@@ -315,6 +340,7 @@ class TestConfigApi(unittest.TestCase):
         base_spec.loader.exec_module(cls.base)
         cls.mod = cls.base._load_plugin_module()
         from fastapi import HTTPException  # noqa: F401
+
         cls.HTTPException = HTTPException
 
     def setUp(self):
@@ -361,7 +387,9 @@ class TestConfigApi(unittest.TestCase):
             async def _stop():
                 if inst._retain_sweep_task is not None:
                     inst._retain_sweep_task.cancel()
-                    await asyncio.gather(inst._retain_sweep_task, return_exceptions=True)
+                    await asyncio.gather(
+                        inst._retain_sweep_task, return_exceptions=True
+                    )
                 if inst._backfill_task is not None:
                     await inst._backfill_task.stop()
                 if inst._merge_agent is not None:
@@ -403,10 +431,13 @@ class TestConfigApi(unittest.TestCase):
         self.assertEqual(inst._config.recall_top_k, 7)
         self.assertEqual(inst._config.pool_max, 16)
         # host source of truth (memory + disk)
-        self.assertEqual(pm.plugin_configs["kira-ai-plugin-noriflow-memory"]["recall_top_k"], 7)
+        self.assertEqual(
+            pm.plugin_configs["kira-ai-plugin-noriflow-memory"]["recall_top_k"], 7
+        )
         on_disk = json.loads(
-            (Path(self._tmp_config_dir.name) / "kira-ai-plugin-noriflow-memory.json")
-            .read_text(encoding="utf-8")
+            (
+                Path(self._tmp_config_dir.name) / "kira-ai-plugin-noriflow-memory.json"
+            ).read_text(encoding="utf-8")
         )
         self.assertEqual(on_disk["recall_top_k"], 7)
         self.assertEqual(on_disk["pool_max"], 16)
@@ -420,7 +451,9 @@ class TestConfigApi(unittest.TestCase):
             asyncio.run(inst.api_memory_config_put({"values": {"dsn": ""}}))
         self.assertEqual(cm2.exception.status_code, 400)
         # no-change short-circuit
-        host_now = dict(inst.ctx.plugin_mgr.get_plugin_config("kira-ai-plugin-noriflow-memory"))
+        host_now = dict(
+            inst.ctx.plugin_mgr.get_plugin_config("kira-ai-plugin-noriflow-memory")
+        )
         r = asyncio.run(inst.api_memory_config_put({"values": host_now}))
         self.assertFalse(r["saved"])
 
@@ -435,9 +468,12 @@ class TestConfigApi(unittest.TestCase):
 
         def state():
             return (
-                kernel._embed_down_until, kernel._rerank_down_until,
-                kernel._embed_timeout_streak, kernel._rerank_timeout_streak,
-                kernel._embed_cooldown_warned, kernel._rerank_cooldown_warned,
+                kernel._embed_down_until,
+                kernel._rerank_down_until,
+                kernel._embed_timeout_streak,
+                kernel._rerank_timeout_streak,
+                kernel._embed_cooldown_warned,
+                kernel._rerank_cooldown_warned,
             )
 
         async def save(seconds):
@@ -480,17 +516,28 @@ class TestConfigApi(unittest.TestCase):
 
         backend = types.SimpleNamespace(get_kv=get_kv)
         inst = types.SimpleNamespace(
-            ctx=types.SimpleNamespace(session_mgr=types.SimpleNamespace(get_sessions=get_sessions)),
+            ctx=types.SimpleNamespace(
+                session_mgr=types.SimpleNamespace(get_sessions=get_sessions)
+            ),
             _pool_or_503=lambda: backend,
             _plugin_data_dir=lambda: self._tmp_config_dir.name,
         )
-        (Path(self._tmp_config_dir.name) / "chat_memory.json").write_text("{}", encoding="utf-8")
+        (Path(self._tmp_config_dir.name) / "chat_memory.json").write_text(
+            "{}", encoding="utf-8"
+        )
 
         async def preview_both():
-            file_result = await self.mod.NoriflowMemoryPlugin.api_kira_memory_import_preview(
-                inst, source_path=self._tmp_config_dir.name,
+            file_result = (
+                await self.mod.NoriflowMemoryPlugin.api_kira_memory_import_preview(
+                    inst,
+                    source_path=self._tmp_config_dir.name,
+                )
             )
-            host_result = await self.mod.NoriflowMemoryPlugin.api_kira_memory_import_host_preview(inst)
+            host_result = (
+                await self.mod.NoriflowMemoryPlugin.api_kira_memory_import_host_preview(
+                    inst
+                )
+            )
             return file_result, host_result
 
         file_result, host_result = asyncio.run(preview_both())

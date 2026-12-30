@@ -19,14 +19,13 @@ Does not depend on a KiraAI process; LLM encoding/vector retrieval are out of sc
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
 import sys
 import time
 from pathlib import Path
-
-import asyncpg
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = "/data/KiraAI/data/config/plugins/kira-ai-plugin-noriflow-memory.json"
@@ -87,8 +86,11 @@ async def main() -> int:
         return 1
 
     config = config_cls(
-        **{k: v for k, v in cfg.items()
-           if k in config_cls.model_fields and k != "enabled"}
+        **{
+            k: v
+            for k, v in cfg.items()
+            if k in config_cls.model_fields and k != "enabled"
+        }
     )
     db = db_mod.MemoryDatabase(config)
 
@@ -144,11 +146,13 @@ async def main() -> int:
     # 4. Maintenance data-layer queries
     try:
         overview = await webui_store.fetch_overview(db.pool)
-        results.append((
-            "维护查询-概览",
-            "summaries" in overview,
-            f"summaries={overview.get('summaries')} clusters={overview.get('clusters')}",
-        ))
+        results.append(
+            (
+                "维护查询-概览",
+                "summaries" in overview,
+                f"summaries={overview.get('summaries')} clusters={overview.get('clusters')}",
+            )
+        )
     except Exception as exc:
         results.append(("维护查询-概览", False, str(exc)))
 
@@ -167,21 +171,24 @@ async def main() -> int:
         svc = persona_mod.LocalPersonaService(
             db=db, config=config, bot_nickname="tester"
         )
-        text = await svc.build_profile_text(user_id="u-nonexist-livecheck", platform="livecheck")
+        text = await svc.build_profile_text(
+            user_id="u-nonexist-livecheck", platform="livecheck"
+        )
         results.append(("画像拼装", text == "", f"无数据画像为空串（len={len(text)}）"))
     except Exception as exc:
         results.append(("画像拼装", False, str(exc)))
 
     # Cleanup: close the connection pool
-    try:
+    with contextlib.suppress(Exception):
         await db.close()
-    except Exception:
-        pass
 
     # Envelope format smoke check (no DB dependency)
     line = envelope_mod.format_history_message(
-        speaker_name="t", content="hello",
-        user_id="u1", nickname="t", cardname="c",
+        speaker_name="t",
+        content="hello",
+        user_id="u1",
+        nickname="t",
+        cardname="c",
     )
     results.append(("信封格式", 'uid="u1"' in line, line[:60]))
 

@@ -30,9 +30,7 @@ from datetime import datetime, timezone
 CHAT_SUMMARY_TABLE = "memory_chat_summary"
 FACT_RAW_TABLE = "memory_persona_fact_raw"
 FACT_CLUSTER_TABLE = "memory_fact_cluster"
-_BACKFILL_TABLES = frozenset(
-    {CHAT_SUMMARY_TABLE, FACT_RAW_TABLE, FACT_CLUSTER_TABLE}
-)
+_BACKFILL_TABLES = frozenset({CHAT_SUMMARY_TABLE, FACT_RAW_TABLE, FACT_CLUSTER_TABLE})
 # Column holding the recomputation text per table (summary content /
 # fact statement / cluster canonical_statement)
 _BACKFILL_TEXT_COLUMNS = {
@@ -67,14 +65,10 @@ SET statement = EXCLUDED.statement,
 
 # Canonical exact-match profile-row delete (drop / replace / maintenance
 # paths all clear the projection row by cluster_id).
-PROFILE_DELETE_BY_CLUSTER_SQL = (
-    "DELETE FROM memory_user_profile WHERE cluster_id = $1"
-)
+PROFILE_DELETE_BY_CLUSTER_SQL = "DELETE FROM memory_user_profile WHERE cluster_id = $1"
 
 
-def fact_document_id(
-    uids: list[str], session_id: str, occurred_at: datetime
-) -> str:
+def fact_document_id(uids: list[str], session_id: str, occurred_at: datetime) -> str:
     """Build the ownership prefix of the fact-table idempotency key
     "{uids}-{md5(statement)[:12]}".
 
@@ -118,10 +112,7 @@ def summary_document_id(session_id: str, content: str) -> str:
     Returns:
         The document_id string.
     """
-    return (
-        f"{session_id}-"
-        f"{hashlib.md5(content.encode('utf-8')).hexdigest()[:12]}"
-    )
+    return f"{session_id}-{hashlib.md5(content.encode('utf-8')).hexdigest()[:12]}"
 
 
 def evidence_key(session_id: str, occurred_local: datetime) -> str:
@@ -250,9 +241,7 @@ def build_search_text(text: str) -> str:
     return " ".join(tokens)
 
 
-def _rrf_fuse(
-    vec_rows: list[dict], bm25_rows: list[dict], rrf_k: int
-) -> list[dict]:
+def _rrf_fuse(vec_rows: list[dict], bm25_rows: list[dict], rrf_k: int) -> list[dict]:
     """Fuse the vector/BM25 candidate lists with RRF: score = Σ 1/(k + rank),
     merged and deduplicated by id.
 
@@ -288,9 +277,7 @@ def _like_contains_pattern(keyword: str) -> str:
     Same semantics as webui_store._ilike; kept as its own function here so
     the db layer does not depend backwards on the web layer.
     """
-    escaped = (
-        keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    )
+    escaped = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
 
 
@@ -371,9 +358,7 @@ def sqlite_parse_ts(value) -> datetime | None:
         return None
 
 
-def _dedupe_keep_time(
-    items: list, statement: str, occurred_at
-) -> None:
+def _dedupe_keep_time(items: list, statement: str, occurred_at) -> None:
     """Cross-key identical-statement dedup: position stays at first
     occurrence, occurred_at prefers non-null — backfills when the first
     row's cluster join missed but a later same-text row has a timestamp
@@ -522,8 +507,13 @@ class MemoryBackend(ABC):
         active/profiled by default, include_inactive opens tombstones)."""
 
     @abstractmethod
+    async def fetch_cluster_replace_target(self, cluster_id: int) -> dict | None:
+        """Fetch owner, status and immediate successor in one read before a correction."""
+
     async def fetch_cluster_owner(self, cluster_id: int) -> tuple[str, str] | None:
-        """Owner of a cluster (memory_write replace-target scope check)."""
+        """Return the owner pair for callers that only need attribution."""
+        row = await self.fetch_cluster_replace_target(cluster_id)
+        return (row["platform"], row["user_id"]) if row else None
 
     @abstractmethod
     async def cluster_status_op(self, cluster_id: int, action: str, **kwargs) -> dict:
@@ -587,7 +577,9 @@ class MemoryBackend(ABC):
         """Batch zero-LLM merge of edge rows (structural-key upsert)."""
 
     @abstractmethod
-    async def fetch_active_edges(self, node_keys: list, bot_keys: object = "") -> list[dict]:
+    async def fetch_active_edges(
+        self, node_keys: list, bot_keys: object = ""
+    ) -> list[dict]:
         """Injection candidate edges (active with an endpoint in the node set)."""
 
     @abstractmethod
@@ -658,9 +650,7 @@ class MemoryBackend(ABC):
         ((statement, occurred_at) pairs)."""
 
     @abstractmethod
-    async def fetch_latest_display_name_multi(
-        self, platforms: list, user_ids: list
-    ):
+    async def fetch_latest_display_name_multi(self, platforms: list, user_ids: list):
         """Most recently registered display name across multi-account keys."""
 
     @abstractmethod

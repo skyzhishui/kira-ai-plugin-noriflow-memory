@@ -20,7 +20,6 @@ import sys
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -70,10 +69,15 @@ def test_clean_alias_name_filters() -> None:
 
 def test_split_name_variants_brackets() -> None:
     assert split_name_variants("琳妮特（笨蛋猫娘）") == [
-        "琳妮特（笨蛋猫娘）", "琳妮特", "笨蛋猫娘",
+        "琳妮特（笨蛋猫娘）",
+        "琳妮特",
+        "笨蛋猫娘",
     ]
     assert split_name_variants("梦瑶月（月月猫）[群低性能bot]") == [
-        "梦瑶月（月月猫）[群低性能bot]", "梦瑶月", "月月猫", "群低性能bot",
+        "梦瑶月（月月猫）[群低性能bot]",
+        "梦瑶月",
+        "月月猫",
+        "群低性能bot",
     ]
     variants = split_name_variants("傲娇喵  (猫娘")
     assert "傲娇喵" in variants
@@ -116,19 +120,25 @@ def _store_with(names: dict) -> AliasStore:
     rows = []
     for name, pairs in names.items():
         for platform, uid in pairs:
-            rows.append({
-                "platform": platform, "user_id": uid, "name": name,
-                "last_seen": datetime(2026, 9, 8, tzinfo=UTC),
-            })
+            rows.append(
+                {
+                    "platform": platform,
+                    "user_id": uid,
+                    "name": name,
+                    "last_seen": datetime(2026, 9, 8, tzinfo=UTC),
+                }
+            )
     store.apply_rows(rows)
     return store
 
 
 def test_alias_store_match_basic_and_ambiguity() -> None:
-    store = _store_with({
-        "琳妮特": [("qq", "u1")],
-        "诺里": [("qq", "u2"), ("qq", "u3")],
-    })
+    store = _store_with(
+        {
+            "琳妮特": [("qq", "u1")],
+            "诺里": [("qq", "u2"), ("qq", "u3")],
+        }
+    )
     hits, skipped = store.match("今天琳妮特说话了吗", set())
     assert hits == [("琳妮特", "qq", "u1")]
     assert skipped == []
@@ -144,10 +154,16 @@ def test_alias_store_match_basic_and_ambiguity() -> None:
 
 def test_alias_store_stopwords() -> None:
     store = AliasStore(db=None, variant_cap=8, stopwords=["谢谢"])
-    store.apply_rows([{
-        "platform": "qq", "user_id": "u9", "name": "谢谢",
-        "last_seen": datetime(2026, 9, 8, tzinfo=UTC),
-    }])
+    store.apply_rows(
+        [
+            {
+                "platform": "qq",
+                "user_id": "u9",
+                "name": "谢谢",
+                "last_seen": datetime(2026, 9, 8, tzinfo=UTC),
+            }
+        ]
+    )
     hits, _ = store.match("谢谢老板", set())
     assert hits == []
     assert store.size == 0
@@ -155,14 +171,26 @@ def test_alias_store_stopwords() -> None:
 
 def test_alias_store_apply_rows_last_seen_monotonic() -> None:
     store = AliasStore(db=None, variant_cap=8)
-    store.apply_rows([{
-        "platform": "qq", "user_id": "u1", "name": "阿明",
-        "last_seen": datetime(2026, 9, 1, tzinfo=UTC),
-    }])
-    store.apply_rows([{
-        "platform": "qq", "user_id": "u1", "name": "阿明",
-        "last_seen": datetime(2026, 8, 1, tzinfo=UTC),  # earlier: no rollback
-    }])
+    store.apply_rows(
+        [
+            {
+                "platform": "qq",
+                "user_id": "u1",
+                "name": "阿明",
+                "last_seen": datetime(2026, 9, 1, tzinfo=UTC),
+            }
+        ]
+    )
+    store.apply_rows(
+        [
+            {
+                "platform": "qq",
+                "user_id": "u1",
+                "name": "阿明",
+                "last_seen": datetime(2026, 8, 1, tzinfo=UTC),  # earlier: no rollback
+            }
+        ]
+    )
     assert len(store._names["阿明"]) == 1
 
 
@@ -193,16 +221,34 @@ def test_is_placeholder_name() -> None:
 def test_alias_store_name_for_reverse_view() -> None:
     """name_for: uid -> latest non-placeholder name; placeholder names / pure digits never enter the reverse view."""
     store = AliasStore(db=None, variant_cap=8)
-    store.apply_rows([
-        {"platform": "qq", "user_id": "1", "name": "旧名",
-         "last_seen": datetime(2026, 9, 1, tzinfo=UTC)},
-        {"platform": "qq", "user_id": "1", "name": "新名",
-         "last_seen": datetime(2026, 9, 2, tzinfo=UTC)},
-        {"platform": "qq", "user_id": "2", "name": "未知用户",
-         "last_seen": datetime(2026, 9, 3, tzinfo=UTC)},
-        {"platform": "qq", "user_id": "3", "name": "1000003",
-         "last_seen": datetime(2026, 9, 3, tzinfo=UTC)},
-    ])
+    store.apply_rows(
+        [
+            {
+                "platform": "qq",
+                "user_id": "1",
+                "name": "旧名",
+                "last_seen": datetime(2026, 9, 1, tzinfo=UTC),
+            },
+            {
+                "platform": "qq",
+                "user_id": "1",
+                "name": "新名",
+                "last_seen": datetime(2026, 9, 2, tzinfo=UTC),
+            },
+            {
+                "platform": "qq",
+                "user_id": "2",
+                "name": "未知用户",
+                "last_seen": datetime(2026, 9, 3, tzinfo=UTC),
+            },
+            {
+                "platform": "qq",
+                "user_id": "3",
+                "name": "1000003",
+                "last_seen": datetime(2026, 9, 3, tzinfo=UTC),
+            },
+        ]
+    )
     # latest wins; placeholder names and pure digits never serve as
     # canonical-name sources
     assert store.name_for("qq", "1") == "新名"
@@ -245,10 +291,17 @@ def _make_db(pool: FakeConnPool) -> MemoryDatabase:
 async def test_alias_upsert_sql_and_params() -> None:
     pool = FakeConnPool()
     db = _make_db(pool)
-    await db.alias_upsert([
-        {"platform": "qq", "user_id": "u1", "name": "琳妮特",
-         "last_seen": datetime(2026, 9, 8, 12, 0), "source": "batch"},
-    ])
+    await db.alias_upsert(
+        [
+            {
+                "platform": "qq",
+                "user_id": "u1",
+                "name": "琳妮特",
+                "last_seen": datetime(2026, 9, 8, 12, 0),
+                "source": "batch",
+            },
+        ]
+    )
     sql, payload = pool.batches[0]
     assert "INSERT INTO memory_entity_alias" in sql
     assert "ON CONFLICT (platform, user_id, name)" in sql
@@ -266,7 +319,7 @@ async def test_alias_upsert_sql_and_params() -> None:
 
 
 class _FakeEmbed:
-    async def embed_one(self, text: str) -> Optional[list[float]]:
+    async def embed_one(self, text: str) -> list[float] | None:
         return [0.1]
 
 
@@ -291,12 +344,22 @@ def _make_kernel(alias_enabled: bool = True):
 
 async def test_entity_hint_entries_merges_alias_layer() -> None:
     kernel = _make_kernel()
-    kernel.alias_store.apply_rows([
-        {"platform": "qq", "user_id": "u3003", "name": "小周",
-         "last_seen": datetime(2026, 9, 8, tzinfo=UTC)},
-        {"platform": "qq", "user_id": "u1001", "name": "琳妮特",
-         "last_seen": datetime(2026, 9, 8, tzinfo=UTC)},
-    ])
+    kernel.alias_store.apply_rows(
+        [
+            {
+                "platform": "qq",
+                "user_id": "u3003",
+                "name": "小周",
+                "last_seen": datetime(2026, 9, 8, tzinfo=UTC),
+            },
+            {
+                "platform": "qq",
+                "user_id": "u1001",
+                "name": "琳妮特",
+                "last_seen": datetime(2026, 9, 8, tzinfo=UTC),
+            },
+        ]
+    )
     entries = await kernel.entity_hint_entries("s1", "小周约琳妮特周末爬山")
     pairs = [(p, u) for _, p, u in entries]
     assert ("qq", "u3003") in pairs
@@ -334,12 +397,21 @@ def _bare_plugin(kernel=None, db=None):
     return plugin
 
 
-def _line(key, uid, nickname="", cardname="", platform="qq", is_bot=False,
-          timestamp=None):
-    return (key, _main._CachedLine(
-        line="x", uid=uid, platform=platform, is_bot=is_bot,
-        nickname=nickname, cardname=cardname, timestamp=timestamp,
-    ))
+def _line(
+    key, uid, nickname="", cardname="", platform="qq", is_bot=False, timestamp=None
+):
+    return (
+        key,
+        _main._CachedLine(
+            line="x",
+            uid=uid,
+            platform=platform,
+            is_bot=is_bot,
+            nickname=nickname,
+            cardname=cardname,
+            timestamp=timestamp,
+        ),
+    )
 
 
 async def test_alias_upsert_batch_wiring() -> None:
@@ -347,12 +419,16 @@ async def test_alias_upsert_batch_wiring() -> None:
     db = _FakeAliasDB()
     plugin = _bare_plugin(kernel=kernel, db=db)
     ts = datetime(2026, 9, 8, 10, 0)
-    await plugin._alias_upsert_batch([
-        _line("m1", uid="u1", nickname="琳妮特（笨蛋猫娘）", cardname="", timestamp=ts),
-        _line("m2", uid="bot-1", nickname="bot名", timestamp=ts),  # bot skipped
-        # nameless line is skipped too
-        _line("m3", uid="u2", nickname="", cardname="", timestamp=ts),
-    ])
+    await plugin._alias_upsert_batch(
+        [
+            _line(
+                "m1", uid="u1", nickname="琳妮特（笨蛋猫娘）", cardname="", timestamp=ts
+            ),
+            _line("m2", uid="bot-1", nickname="bot名", timestamp=ts),  # bot skipped
+            # nameless line is skipped too
+            _line("m3", uid="u2", nickname="", cardname="", timestamp=ts),
+        ]
+    )
     names = [r["name"] for r in db.upserted]
     assert "琳妮特" in names and "琳妮特（笨蛋猫娘）" in names
     assert all(r["user_id"] == "u1" for r in db.upserted)
@@ -366,9 +442,11 @@ async def test_alias_upsert_batch_wiring() -> None:
             raise RuntimeError("db down")
 
     plugin2 = _bare_plugin(kernel=_make_kernel(), db=_BadDB())
-    await plugin2._alias_upsert_batch([
-        _line("m1", uid="u1", nickname="阿明", timestamp=ts),
-    ])  # not raising = pass
+    await plugin2._alias_upsert_batch(
+        [
+            _line("m1", uid="u1", nickname="阿明", timestamp=ts),
+        ]
+    )  # not raising = pass
 
     # kernel not wired / store closed: return directly
     plugin3 = _bare_plugin(kernel=None, db=db)
@@ -393,11 +471,13 @@ def test_normalize_alias_text() -> None:
 
 def test_alias_store_match_unicode_variants() -> None:
     """Card-name Unicode variants vs ASCII/half-width text forms: substring hit after normalization."""
-    store = _store_with({
-        "𝕩𝕩𝕪": [("qq", "3429924750")],  # math-alphabet card (NFKC -> xxy)
-        "Ｓｈｉｚｕｋｕ": [("qq", "u2")],  # full-width card
-        "Shizuku": [("qq", "u3")],  # same normalized key as the row above
-    })
+    store = _store_with(
+        {
+            "𝕩𝕩𝕪": [("qq", "3429924750")],  # math-alphabet card (NFKC -> xxy)
+            "Ｓｈｉｚｕｋｕ": [("qq", "u2")],  # full-width card
+            "Shizuku": [("qq", "u3")],  # same normalized key as the row above
+        }
+    )
     hits, _ = store.match("seki还记得xxy吗", set())
     assert ("𝕩𝕩𝕪", "qq", "3429924750") in hits
     assert all(h[0] != "xxy" for h in hits)  # display name keeps card form
@@ -430,56 +510,74 @@ def test_build_fact_code_alias_rows() -> None:
     """Codename row build: cleaning + placeholder filtering + same-key keeps later last_seen."""
     ts_old = datetime(2026, 9, 1, tzinfo=timezone.utc)
     ts_new = datetime(2026, 9, 11, tzinfo=timezone.utc)
-    rows = build_fact_code_alias_rows([
-        ("qq", "与用户3429924750（xxy）关系亲密。", ts_old),
-        ("qq", "用户3429924750（xxy）今天上线了", ts_new),
-        ("qq", "用户10002（undefined）说话奇怪", ts_old),
-        ("qq", "用户10003（！！）刷屏", ts_old),
-        ("", "用户10004（阿明）", ts_old),
-    ])
-    assert rows == [{
-        "platform": "qq",
-        "user_id": "3429924750",
-        "name": "xxy",
-        "last_seen": ts_new,
-        "source": "fact",
-    }]
+    rows = build_fact_code_alias_rows(
+        [
+            ("qq", "与用户3429924750（xxy）关系亲密。", ts_old),
+            ("qq", "用户3429924750（xxy）今天上线了", ts_new),
+            ("qq", "用户10002（undefined）说话奇怪", ts_old),
+            ("qq", "用户10003（！！）刷屏", ts_old),
+            ("", "用户10004（阿明）", ts_old),
+        ]
+    )
+    assert rows == [
+        {
+            "platform": "qq",
+            "user_id": "3429924750",
+            "name": "xxy",
+            "last_seen": ts_new,
+            "source": "fact",
+        }
+    ]
     # Multiple forms under the same normalized key: the row name keeps the
     # first observed original, last_seen takes the later one
-    rows = build_fact_code_alias_rows([
-        ("qq", "用户10001（Kai）今天上线", ts_old),
-        ("qq", "用户10001（kai）又上线", ts_new),
-    ])
-    assert rows == [{
-        "platform": "qq",
-        "user_id": "10001",
-        "name": "Kai",
-        "last_seen": ts_new,
-        "source": "fact",
-    }]
+    rows = build_fact_code_alias_rows(
+        [
+            ("qq", "用户10001（Kai）今天上线", ts_old),
+            ("qq", "用户10001（kai）又上线", ts_new),
+        ]
+    )
+    assert rows == [
+        {
+            "platform": "qq",
+            "user_id": "10001",
+            "name": "Kai",
+            "last_seen": ts_new,
+            "source": "fact",
+        }
+    ]
     # last_seen=None (SQLite scalar MAX / timestamp parse failure path)
     # does not crash and is treated as the oldest
-    rows = build_fact_code_alias_rows([
-        ("qq", "用户10006（阿明）先出现", None),
-        ("qq", "用户10006（阿明）后出现", ts_new),
-    ])
-    assert rows == [{
-        "platform": "qq",
-        "user_id": "10006",
-        "name": "阿明",
-        "last_seen": ts_new,
-        "source": "fact",
-    }]
+    rows = build_fact_code_alias_rows(
+        [
+            ("qq", "用户10006（阿明）先出现", None),
+            ("qq", "用户10006（阿明）后出现", ts_new),
+        ]
+    )
+    assert rows == [
+        {
+            "platform": "qq",
+            "user_id": "10006",
+            "name": "阿明",
+            "last_seen": ts_new,
+            "source": "fact",
+        }
+    ]
 
 
 def test_alias_store_fact_code_alias_end_to_end() -> None:
     """After fact-codename rows apply: text hit -> (display, platform, uid)."""
     store = AliasStore(db=None, variant_cap=8)
-    store.apply_rows([{
-        "platform": "qq", "user_id": "3429924750", "name": "xxy",
-        "last_seen": datetime(2026, 9, 11, tzinfo=timezone.utc),
-        "source": "fact",
-    }])
+    store.apply_rows(
+        [
+            {
+                "platform": "qq",
+                "user_id": "3429924750",
+                "name": "xxy",
+                "last_seen": datetime(2026, 9, 11, tzinfo=timezone.utc),
+                "source": "fact",
+            }
+        ]
+    )
     hits, skipped = store.match("seki还记得xxy吗", set())
     assert hits == [("xxy", "qq", "3429924750")]
     assert skipped == []
@@ -488,61 +586,82 @@ def test_alias_store_fact_code_alias_end_to_end() -> None:
 def test_alias_store_display_per_pair() -> None:
     """Multiple uids under the same normalized key: each hit carries its own observed original name, no cross-grafting another person's address term."""
     store = AliasStore(db=None, variant_cap=8)
-    store.apply_rows([
-        {"platform": "qq", "user_id": "20001", "name": "Shizuku",
-         "last_seen": datetime(2026, 9, 11, tzinfo=timezone.utc),
-         "source": "batch"},
-        {"platform": "qq", "user_id": "20002", "name": "Ｓｈｉｚｕｋｕ",
-         "last_seen": datetime(2026, 9, 12, tzinfo=timezone.utc),
-         "source": "batch"},
-    ])
-    hits, skipped = store.match(
-        "shizuku 在吗", {("qq", "20001"), ("qq", "20002")}
+    store.apply_rows(
+        [
+            {
+                "platform": "qq",
+                "user_id": "20001",
+                "name": "Shizuku",
+                "last_seen": datetime(2026, 9, 11, tzinfo=timezone.utc),
+                "source": "batch",
+            },
+            {
+                "platform": "qq",
+                "user_id": "20002",
+                "name": "Ｓｈｉｚｕｋｕ",
+                "last_seen": datetime(2026, 9, 12, tzinfo=timezone.utc),
+                "source": "batch",
+            },
+        ]
     )
+    hits, skipped = store.match("shizuku 在吗", {("qq", "20001"), ("qq", "20002")})
     assert skipped == []
-    assert sorted(hits) == sorted([
-        ("Shizuku", "qq", "20001"),
-        ("Ｓｈｉｚｕｋｕ", "qq", "20002"),
-    ])
+    assert sorted(hits) == sorted(
+        [
+            ("Shizuku", "qq", "20001"),
+            ("Ｓｈｉｚｕｋｕ", "qq", "20002"),
+        ]
+    )
 
 
 async def test_entity_directory_display_per_pair() -> None:
     """Session entity directory, multiple uids under the same normalized key: each hit carries its own observed original name, no cross-grafting
     (same semantics as AliasStore._display_by_pair)."""
+
     async def source(session_id: str):
         return [("Shizuku", "qq", "400"), ("Ｓｈｉｚｕｋｕ", "web", "500")]
 
     d = _EntityDirectory(source)
     hits = await d.match("s1", "shizuku 在吗")
-    assert sorted(hits) == sorted([
-        ("Shizuku", "qq", "400"),
-        ("Ｓｈｉｚｕｋｕ", "web", "500"),
-    ])
+    assert sorted(hits) == sorted(
+        [
+            ("Shizuku", "qq", "400"),
+            ("Ｓｈｉｚｕｋｕ", "web", "500"),
+        ]
+    )
 
 
 class _RefreshDbStub:
     async def alias_fetch_all(self):
         return [
-            {"platform": "qq", "user_id": 40001, "name": "Shizuku",
-             "last_seen_epoch": 100.0},
-            {"platform": "qq", "user_id": "40002", "name": "Ｓｈｉｚｕｋｕ",
-             "last_seen_epoch": 200.0},
+            {
+                "platform": "qq",
+                "user_id": 40001,
+                "name": "Shizuku",
+                "last_seen_epoch": 100.0,
+            },
+            {
+                "platform": "qq",
+                "user_id": "40002",
+                "name": "Ｓｈｉｚｕｋｕ",
+                "last_seen_epoch": 200.0,
+            },
         ]
 
 
 async def test_alias_store_refresh_display_by_pair() -> None:
     """The refresh path (TTL full-table reload) shares apply_rows semantics: uids normalized to str,
-       same-key multi-uid display names match per-pair — when the DB returns integer uids it never falls back to key-level cross-grafting."""
+    same-key multi-uid display names match per-pair — when the DB returns integer uids it never falls back to key-level cross-grafting."""
     store = AliasStore(db=_RefreshDbStub(), variant_cap=8)
     await store.refresh_if_due(force=True)
-    hits, skipped = store.match(
-        "shizuku 在吗", {("qq", "40001"), ("qq", "40002")}
-    )
+    hits, skipped = store.match("shizuku 在吗", {("qq", "40001"), ("qq", "40002")})
     assert skipped == []
-    assert sorted(hits) == sorted([
-        ("Shizuku", "qq", "40001"),
-        ("Ｓｈｉｚｕｋｕ", "qq", "40002"),
-    ])
+    assert sorted(hits) == sorted(
+        [
+            ("Shizuku", "qq", "40001"),
+            ("Ｓｈｉｚｕｋｕ", "qq", "40002"),
+        ]
+    )
 
 
 # ---------------------------------------------------------------------------

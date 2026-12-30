@@ -42,11 +42,12 @@ new-row inserts still count 1; reruns have zero side effects on the data.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Awaitable, Callable, Optional
 
 from .alias_store import is_placeholder_name
 from .db import MemoryDatabase
@@ -56,8 +57,8 @@ try:  # nori-core host
     from nori_core.models_client.prompt import PromptLoader
     from nori_core.utils.json_utils import safe_parse_llm_json
 except ImportError:  # kira host (vendored copies, same API)
-    from .prompt_loader import PromptLoader
     from .json_utils import safe_parse_llm_json
+    from .prompt_loader import PromptLoader
 
 try:  # kira host: route through the host logging manager (std logging
     # records are filtered out by the host and never reach data/log.log —
@@ -237,9 +238,9 @@ class RelationBackfill:
         config,
         bot_user_id: str = "",
         bot_nickname: str = "",
-        prompt_dir: Optional[Path] = None,
+        prompt_dir: Path | None = None,
         batch_size: int = DEFAULT_BATCH_SIZE,
-        bot_forms_provider: Optional[Callable[[], list[str]]] = None,
+        bot_forms_provider: Callable[[], list[str]] | None = None,
     ) -> None:
         """Assemble the backfiller.
 
@@ -265,7 +266,9 @@ class RelationBackfill:
         self._bot_user_id = (bot_user_id or "").strip()
         self._bot_nickname = (bot_nickname or "").strip()
         self._bot_forms_provider = bot_forms_provider
-        self._loader = PromptLoader(prompt_dir or (Path(__file__).resolve().parent / "prompts"))
+        self._loader = PromptLoader(
+            prompt_dir or (Path(__file__).resolve().parent / "prompts")
+        )
         self._batch_size = max(1, int(batch_size))
 
     def _bot_forms(self) -> list[str]:
@@ -274,7 +277,7 @@ class RelationBackfill:
 
     async def run(
         self,
-        progress: Optional[Callable[[dict], None]] = None,
+        progress: Callable[[dict], None] | None = None,
         force_full: bool = False,
     ) -> dict:
         """Run the backfill (id-window paging per batch; a single-batch failure stops, the remainder defers to the next run).
@@ -327,8 +330,7 @@ class RelationBackfill:
                     revived_pending
                 )
             except Exception:
-                logger.warning("复活簇待办精取失败（本批重新登记待办）",
-                               exc_info=True)
+                logger.warning("复活簇待办精取失败（本批重新登记待办）", exc_info=True)
                 await self._requeue_backfill_pending(revived_pending)
                 revived = []
             else:
@@ -432,15 +434,18 @@ class RelationBackfill:
                 try:
                     await self._db.set_kv(_WATERMARK_KEY, str(after_id))
                 except Exception:
-                    logger.warning("回填水位写入失败（下轮可能重复该批）",
-                                   exc_info=True)
+                    logger.warning(
+                        "回填水位写入失败（下轮可能重复该批）", exc_info=True
+                    )
                 if fetched < self._batch_size:
                     break
         logger.info(
             "关系回填完成[%s]: 簇 %d / 批 %d（失败 %d）/ 边 %d 条（弃 %d）",
             summary["mode"],
-            summary["clusters_total"], summary["batches_total"],
-            summary["batches_failed"], summary["relations_written"],
+            summary["clusters_total"],
+            summary["batches_total"],
+            summary["batches_failed"],
+            summary["relations_written"],
             summary["relations_discarded"],
         )
         return summary
@@ -472,11 +477,8 @@ class RelationBackfill:
         by_id = {int(c["id"]): c for c in batch}
         # Batch dictionary: directory names hit by statement substring
         # matching (bot included) — keeps the prompt bounded
-        names: list[str] = []
         statements = [str(c["canonical_statement"] or "") for c in batch]
-        for name in directory:
-            if any(name in s for s in statements):
-                names.append(name)
+        names = [name for name in directory if any(name in s for s in statements)]
         if not names:
             return 0, 0
         batch_entries = {n: directory[n] for n in sorted(names)}
@@ -502,7 +504,12 @@ class RelationBackfill:
             if row is None:
                 discarded += 1
                 continue
-            key = (row["platform"], row["subject_uid"], row["object_uid"], row["relation_label"])
+            key = (
+                row["platform"],
+                row["subject_uid"],
+                row["object_uid"],
+                row["relation_label"],
+            )
             if key in seen_struct_keys:
                 # Duplicate structural key within the batch: keep the first
                 # (same evidence_key; the DB upsert would dedupe anyway)
@@ -523,11 +530,17 @@ class RelationBackfill:
         lines = ["【用户事实（每行一条，#簇ID [platform] uid=归属uid：陈述）】"]
         for c in batch:
             stmt = str(c["canonical_statement"] or "").replace("\n", " ")
-            lines.append(f"#{c['id']} [{c['platform'] or '-'}] uid={c['user_id']}：{stmt}")
+            lines.append(
+                f"#{c['id']} [{c['platform'] or '-'}] uid={c['user_id']}：{stmt}"
+            )
         lines.append("")
         lines.append("【名字→uid 词典（object_user_id 只能从这里取）】")
         for name, entry in entries.items():
-            tag = " (bot)" if entry.uid == self._bot_user_id and not entry.platform else ""
+            tag = (
+                " (bot)"
+                if entry.uid == self._bot_user_id and not entry.platform
+                else ""
+            )
             lines.append(f"{name}={entry.platform or '-'}:{entry.uid}{tag}")
         return "\n".join(lines)
 
@@ -538,7 +551,7 @@ class RelationBackfill:
         valid_uids: set[str],
         entries: dict[str, _DirectoryEntry],
         names_by_owner: dict[tuple[str, str], str],
-    ) -> Optional[dict]:
+    ) -> dict | None:
         """LLM element -> edge row; return None when any defense fails.
 
         Validation chain: cluster_id references an input row -> parse_relation
@@ -607,7 +620,7 @@ class RelationBackfill:
     @staticmethod
     def _find_entry(
         entries: dict[str, _DirectoryEntry], uid: str
-    ) -> Optional[_DirectoryEntry]:
+    ) -> _DirectoryEntry | None:
         for entry in entries.values():
             if entry.uid == uid:
                 return entry
@@ -623,7 +636,7 @@ class BackfillController:
     plugin lifecycle; the API layer only passes through start/status.
     """
 
-    def __init__(self, factory: Callable[[], Optional[RelationBackfill]]) -> None:
+    def __init__(self, factory: Callable[[], RelationBackfill | None]) -> None:
         """Assemble the controller.
 
         Args:
@@ -632,7 +645,7 @@ class BackfillController:
                 plugin assembly layer).
         """
         self._factory = factory
-        self._task: Optional[asyncio.Task] = None
+        self._task: asyncio.Task | None = None
         self.state: dict = self._fresh_state()
 
     @staticmethod
@@ -705,9 +718,7 @@ class BackfillController:
         task = self._task
         if task is not None and not task.done():
             task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
-            except (asyncio.CancelledError, Exception):
-                pass
         self._task = None
         self.state = self._fresh_state()
